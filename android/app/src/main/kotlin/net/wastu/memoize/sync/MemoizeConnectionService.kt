@@ -25,6 +25,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -88,15 +90,15 @@ class MemoizeConnectionService(private val graph: AppGraph, private val allowLoo
         graph.scope.launch {
             ready.await()
             graph.repository.collectLatest { notes ->
-                var previous: String? = null
-                notes.changes.collect {
-                    val pending = notes.pending()
-                    val cleanup = notes.attachmentCleanup()
-                    val fingerprint = pending.joinToString("|") { "${it.noteId}:${it.revision}:${it.kind}:${it.retryAt}" } +
-                        cleanup.joinToString("|") { "${it.attachment.id}:${it.deleteAfter}:${it.retryAt}" }
-                    if (previous != fingerprint && (pending.isNotEmpty() || cleanup.isNotEmpty())) trigger()
-                    previous = fingerprint
-                }
+                // Cursor moves invalidate the notes table too. Only a new queue
+                // snapshot should schedule work, and typing bursts share a pass.
+                notes.changes.map { notes.pending() to notes.attachmentCleanup() }
+                    .distinctUntilChanged().collectLatest { (pending, cleanup) ->
+                        if (pending.isNotEmpty() || cleanup.isNotEmpty()) {
+                            delay(400)
+                            trigger()
+                        }
+                    }
             }
         }
         // Process lifetime, like the graph. A network transition can wake pending
@@ -114,7 +116,8 @@ class MemoizeConnectionService(private val graph: AppGraph, private val allowLoo
                     validated = network
                     graph.scope.launch {
                         ready.await()
-                        if (statusFlow.value.offline) trigger()
+                        val active = engine ?: return@launch
+                        if (statusFlow.value.offline && active.resumeAfterNetworkChange()) trigger()
                     }
                 }
             }

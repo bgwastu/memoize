@@ -20,6 +20,17 @@ class SyncEngine(
 ) {
     private val lock = Mutex()
 
+    /** Only shorten local transport backoff. Never unpause credentials, replay
+     * a blocked operation, or override an HTTP retry deadline. */
+    suspend fun resumeAfterNetworkChange(): Boolean = lock.withLock {
+        if (notes.metadata("transportFailure") != "true" ||
+            notes.metadata("authenticationPaused") == "true" ||
+            (notes.metadata("serverRetryAt")?.toLongOrNull() ?: 0) > clock()) return@withLock false
+        notes.retry(transientOnly = true)
+        notes.setMetadata("retryAt", "")
+        true
+    }
+
     suspend fun synchronizeOnce(force: Boolean = false) = lock.withLock {
         if ((notes.metadata("serverRetryAt")?.toLongOrNull() ?: 0) > clock()) return@withLock
         if (force) {
@@ -31,6 +42,7 @@ class SyncEngine(
         if ((notes.metadata("retryAt")?.toLongOrNull() ?: 0) > clock()) return@withLock
         try {
             performPass()
+            notes.setMetadata("transportFailure", "")
             notes.setMetadata("retryAttempts", "0")
             notes.setMetadata("retryAt", "")
         } catch (error: CancellationException) { throw error }
@@ -39,6 +51,8 @@ class SyncEngine(
             if (error is MemosApiException && error.retryAfterMillis != null && failure.retryable) {
                 notes.setMetadata("serverRetryAt", failure.retryAt.toString())
             }
+            val transportFailure = error is java.io.IOException && error !is MemosApiException
+            notes.setMetadata("transportFailure", transportFailure.toString())
             notes.setMetadata("retryAttempts", failure.attempts.toString())
             notes.setMetadata("authenticationPaused", failure.needsAuthentication.toString())
             notes.setMetadata("retryAt", if (failure.retryable) failure.retryAt.toString() else "")
@@ -203,7 +217,7 @@ class SyncEngine(
         val retryable = apiError == null || apiError.retryable
         val authentication = apiError?.needsAuthentication == true
         return Failure(attempts, retryable, if (retryable) deadline(backoff(attempts, apiError)) else Long.MAX_VALUE,
-            authentication, authentication || (apiError?.status == 429 && apiError.retryable))
+            authentication, authentication || (apiError?.retryable == true && (apiError.status == 429 || apiError.retryAfterMillis != null)))
     }
 
     private fun backoff(attempts: Int, error: MemosApiException?): Long =

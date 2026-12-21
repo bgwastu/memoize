@@ -46,7 +46,10 @@ class SyncEngineTest {
             val api = FakeMemos().apply { failAfterCreate = true; hideFromList = true }
             try { SyncEngine(notes, api).synchronizeOnce() } catch (_: IOException) { }
             assertEquals("Saved before an ambiguous create", notes.get(note.id)?.sent?.content)
-            SyncEngine(notes, api).synchronizeOnce(force = true)
+            assertEquals(null, notes.get(note.id)?.error)
+            val restored = SyncEngine(notes, api)
+            assertTrue(restored.resumeAfterNetworkChange())
+            restored.synchronizeOnce()
             api.hideFromList = false
             assertEquals(1, api.list().size)
             assertFalse(notes.get(note.id)!!.isDirty)

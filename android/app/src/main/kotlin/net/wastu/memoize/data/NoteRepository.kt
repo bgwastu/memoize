@@ -432,13 +432,16 @@ class NoteRepository private constructor(
         dao.put(current.copy(error = message.takeIf { showOnNote }))
         dao.putPending(PendingEntity(account, id, current.revision, if (current.deleteAfter == null) "SAVE" else "DELETE", attempts, retryAt, message))
     }
-    suspend fun retry(id: String? = null) = transaction {
+    suspend fun retry(id: String? = null, transientOnly: Boolean = false) = transaction {
         dao.pending(account).filter { id == null || it.noteId == id }.forEach { pending ->
+            if (transientOnly && (pending.error == null || pending.retryAt == Long.MAX_VALUE)) return@forEach
             val note = dao.get(account, pending.noteId) ?: return@forEach
             if (note.hasConflict) return@forEach
             dao.put(note.copy(error = null)); queue(note.copy(error = null))
         }
         dao.cleanup(account).filter { id == null || it.noteId == id }.forEach { cleanup ->
+            if (transientOnly && (cleanup.error == null ||
+                dao.metadata(account, "attachmentRetry:${cleanup.id}")?.toLongOrNull() == Long.MAX_VALUE)) return@forEach
             dao.putCleanup(cleanup.copy(attempts = 0, error = null))
             dao.putMetadata(MetadataEntity(account, "attachmentRetry:${cleanup.id}", ""))
         }

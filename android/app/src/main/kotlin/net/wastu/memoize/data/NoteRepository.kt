@@ -408,10 +408,21 @@ class NoteRepository private constructor(
         } else finishDelete(id)
     }
 
-    suspend fun recordFailure(id: String, message: String, retryAt: Long?, attempts: Int) = transaction {
-        val current = requireNote(id)
+    // Earlier versions copied temporary transport errors into the editor footer.
+    suspend fun clearTransientErrors() = transaction {
+        for (pending in dao.pending(account)) {
+            if (pending.error == null || pending.retryAt == null || pending.retryAt == Long.MAX_VALUE) continue
+            val note = dao.get(account, pending.noteId) ?: continue
+            if (!note.hasConflict && note.error == pending.error) dao.put(note.copy(error = null))
+        }
+    }
+
+    suspend fun recordFailure(id: String, message: String, retryAt: Long?, attempts: Int,
+                              revision: Long? = null, showOnNote: Boolean = true) = transaction {
+        val current = dao.get(account, id) ?: return@transaction
+        if (revision != null && current.revision != revision) return@transaction
         if (current.hasConflict) { queue(current); return@transaction }
-        dao.put(current.copy(error = message))
+        dao.put(current.copy(error = message.takeIf { showOnNote }))
         dao.putPending(PendingEntity(account, id, current.revision, if (current.deleteAfter == null) "SAVE" else "DELETE", attempts, retryAt, message))
     }
     suspend fun retry(id: String? = null) = transaction {

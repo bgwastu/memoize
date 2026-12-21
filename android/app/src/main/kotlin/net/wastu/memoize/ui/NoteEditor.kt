@@ -328,6 +328,7 @@ private fun EditorContent(graph: AppGraph, notes: NoteRepository, note: Note, mi
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia(), import)
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), import)
     var sharePublicModal by remember { mutableStateOf(false) }
+    val syncStatus by (graph.connection?.status ?: remember { MutableStateFlow(SyncStatus()) }).collectAsStateWithLifecycle()
     val serverConfig by (graph.connection?.settings ?: remember { MutableStateFlow(ConnectionSettings()) }).collectAsStateWithLifecycle()
     var locationDialogOpen by remember { mutableStateOf(false) }
     var pendingLocation by remember { mutableStateOf<NoteLocation?>(null) }
@@ -457,7 +458,12 @@ private fun EditorContent(graph: AppGraph, notes: NoteRepository, note: Note, mi
                     DropdownMenuItem(
                         text = {
                             Text(
-                                if (saveStatus.saving) "Saving…" else "Saved • ${timestamp(note.updatedAt)}",
+                                when {
+                                    saveStatus.error != null -> "Not saved"
+                                    saveStatus.saving -> "Saving…"
+                                    syncStatus.offline -> "Saved locally"
+                                    else -> "Saved • ${timestamp(note.updatedAt)}"
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                         },
@@ -640,7 +646,11 @@ private fun EditorContent(graph: AppGraph, notes: NoteRepository, note: Note, mi
             note.error?.let { message ->
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).semantics { liveRegion = LiveRegionMode.Polite }, verticalAlignment = Alignment.CenterVertically) {
                     Text(message, Modifier.weight(1f), color = colors.error, maxLines = 3)
-                    TextButton(onClick = { history = true }) { Text("Recover") }
+                    if (note.hasConflict) {
+                        TextButton(onClick = { history = true }) { Text("Review versions") }
+                    } else {
+                        TextButton(onClick = { scope.launch { graph.connection?.retry() } }) { Text("Retry sync") }
+                    }
                 }
             }
             if (attachments.busy) {

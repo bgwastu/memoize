@@ -4,6 +4,13 @@ import android.app.Activity
 import android.app.Application
 import android.content.Context
 import android.os.Bundle
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withContext
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
@@ -42,7 +49,8 @@ class MemoizeConnectionService(private val graph: AppGraph, private val allowLoo
     override val status: StateFlow<SyncStatus> = statusFlow
     private var engine: SyncEngine? = null
     private var activeApi: MemosApi? = null
-    private var syncJob: Job? = null
+    private enum class Outcome { SYNCED, RETRY, BLOCKED }
+    private var syncJob: Deferred<Outcome>? = null
     private var wakeJob: Job? = null
     private var repeatSync = false
     private var forceRequested = false
@@ -59,6 +67,7 @@ class MemoizeConnectionService(private val graph: AppGraph, private val allowLoo
                 if (config != null) {
                     val notes = graph.repository.value.forAccount(config.namespace)
                     notes.importLocalDrafts()
+                    notes.clearTransientErrors()
                     graph.repository.value = notes
                     settingsFlow.value = ConnectionSettings(config.server, config.user.removePrefix("users/"), connected = true)
                     val credentials = accounts.load()
@@ -90,6 +99,26 @@ class MemoizeConnectionService(private val graph: AppGraph, private val allowLoo
                 }
             }
         }
+        // Process lifetime, like the graph. A network transition can wake pending
+        // work, but cannot override a server deadline or an authentication pause.
+        context.getSystemService(ConnectivityManager::class.java)?.registerDefaultNetworkCallback(
+            object : ConnectivityManager.NetworkCallback() {
+                private var validated: Network? = null
+                override fun onLost(network: Network) { if (network == validated) validated = null }
+                override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                    if (!capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                        if (validated == network) validated = null
+                        return
+                    }
+                    if (validated == network) return
+                    validated = network
+                    graph.scope.launch {
+                        ready.await()
+                        if (statusFlow.value.offline) trigger()
+                    }
+                }
+            }
+        )
         (context as? Application)?.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
             override fun onActivityResumed(activity: Activity) { graph.scope.launch { ready.await(); trigger() } }
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
@@ -138,6 +167,7 @@ class MemoizeConnectionService(private val graph: AppGraph, private val allowLoo
                 // Only the never-configured local namespace is claimable, and the claim is transactional.
                 accounts.save(AccountCredentials(config, token))
                 notes.importLocalDrafts()
+                notes.clearTransientErrors()
                 graph.repository.value = notes
                 currentToken = token
                 currentServerUri = java.net.URI.create(normalized)
@@ -159,75 +189,100 @@ class MemoizeConnectionService(private val graph: AppGraph, private val allowLoo
         }
     }
 
-    override suspend fun retry() {
-        ready.await()
-        graph.repository.value.retry()
-        graph.repository.value.setMetadata("retryAt", "")
-        trigger(force = true)
-    }
+    override suspend fun retry() { sync(force = true) }
 
-    override suspend fun sync(force: Boolean): Boolean {
-        ready.await()
-        if (engine == null) return true
-        trigger(force = force)
-        syncJob?.join()
-        return true
-    }
+    override suspend fun sync(force: Boolean): Boolean = request(force) == Outcome.SYNCED
 
     suspend fun runBackground(): Boolean {
+        val result = request(false)
+        if (result == Outcome.SYNCED) {
+            try { graph.refreshWidgets?.invoke() }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { android.util.Log.w("MemoizeSync", "Widget refresh failed") }
+        }
+        return result != Outcome.RETRY
+    }
+
+    private suspend fun request(force: Boolean): Outcome = withContext(Dispatchers.Main.immediate) {
         ready.await()
-        val active = engine ?: return true
-        syncJob?.join()
-        return synchronize(active, force = false)
+        if (engine == null) return@withContext Outcome.BLOCKED
+        val running = syncJob?.takeIf { it.isActive }
+        if (running == null || force) trigger(force)
+        syncJob?.await() ?: Outcome.BLOCKED
     }
 
     private fun trigger(force: Boolean = false) {
         if (engine == null) return
         forceRequested = forceRequested || force
-        wakeJob?.cancel()
         if (syncJob?.isActive == true) { repeatSync = true; return }
-        syncJob = graph.scope.launch {
+        wakeJob?.cancel()
+        syncJob = graph.scope.async {
+            var outcome = Outcome.BLOCKED
             do {
                 repeatSync = false
                 val active = engine ?: break
                 val requested = forceRequested
                 forceRequested = false
-                synchronize(active, requested)
-            } while (repeatSync)
+                outcome = synchronize(active, requested)
+            } while (forceRequested || (repeatSync && outcome == Outcome.SYNCED))
+            outcome
         }
     }
 
-    private suspend fun synchronize(active: SyncEngine, force: Boolean): Boolean = activation.withLock {
-        if (active !== engine) return@withLock true
+    private suspend fun synchronize(active: SyncEngine, force: Boolean): Outcome = activation.withLock {
+        if (active !== engine) return@withLock Outcome.BLOCKED
         val notes = graph.repository.value
-        statusFlow.value = SyncStatus("Syncing…", busy = true)
-        var completed = true
-        try {
-            active.synchronizeOnce(force)
-            graph.refreshWidgets?.invoke()
+        val now = System.currentTimeMillis()
+        val deferred = (notes.metadata("serverRetryAt")?.toLongOrNull() ?: 0) > now ||
+            (!force && (notes.metadata("retryAt")?.toLongOrNull() ?: 0) > now)
+        var passFailed = false
+        val outcome = try {
+            if (!deferred) {
+                statusFlow.value = SyncStatus("Syncing…", busy = true)
+                active.synchronizeOnce(force)
+            }
             val paused = notes.metadata("authenticationPaused") == "true"
-            val failures = notes.pending().count { it.error != null } + notes.attachmentCleanup().count { it.error != null }
+            val pending = notes.pending()
+            val cleanup = notes.attachmentCleanup()
+            val failures = pending.count { it.error != null && it.retryAt == Long.MAX_VALUE } +
+                cleanup.count { it.error != null && it.retryAt == Long.MAX_VALUE }
+            val waiting = deferred || pending.any { it.error != null && it.retryAt != Long.MAX_VALUE } ||
+                cleanup.any { it.error != null && it.retryAt != Long.MAX_VALUE }
             statusFlow.value = when {
-                paused -> SyncStatus("Reconnect in Settings to sync. Saved notes remain on this device.", needsAuthentication = true)
-                failures > 0 -> SyncStatus("$failures ${if (failures == 1) "item needs" else "items need"} attention. Saved on this device")
-                notes.pending().isNotEmpty() -> SyncStatus("Waiting to sync")
+                paused -> SyncStatus("Reconnect in Settings to sync. Notes are saved locally.", needsAuthentication = true)
+                failures > 0 -> SyncStatus("$failures ${if (failures == 1) "item needs" else "items need"} attention")
+                waiting -> SyncStatus("Saved locally. Sync will retry automatically.", offline = true)
+                pending.isNotEmpty() || cleanup.isNotEmpty() -> SyncStatus("Waiting to sync")
                 else -> SyncStatus("Up to date")
+            }
+            when {
+                paused -> Outcome.BLOCKED
+                waiting -> Outcome.RETRY
+                failures > 0 -> Outcome.BLOCKED
+                else -> Outcome.SYNCED
             }
         } catch (error: CancellationException) { throw error }
         catch (error: Exception) {
-            val auth = error is MemosApiException && error.needsAuthentication
-            statusFlow.value = SyncStatus(if (auth) "Reconnect in Settings to sync. Saved notes remain on this device."
-                else error.message ?: "Offline. Notes are saved on this device.", needsAuthentication = auth)
-            completed = auth || (error is MemosApiException && !error.retryable)
+            passFailed = true
+            val api = error as? MemosApiException
+            val retry = api == null || api.retryable
+            val category = api?.let { "HTTP ${it.status}" } ?: error.javaClass.simpleName
+            android.util.Log.i("MemoizeSync", "Sync interrupted ($category), retry=$retry")
+            statusFlow.value = when {
+                api?.needsAuthentication == true -> SyncStatus("Reconnect in Settings to sync.", needsAuthentication = true)
+                retry -> SyncStatus("Saved locally. Sync will retry automatically ($category).", offline = true)
+                else -> SyncStatus(error.message ?: "Server rejected sync ($category)")
+            }
+            if (retry) Outcome.RETRY else Outcome.BLOCKED
         }
         val wake = active.nextWake()
-        if (wake != null && notes.metadata("authenticationPaused") != "true") {
-            val wait = maxOf(0, wake - System.currentTimeMillis())
-            wakeJob?.cancel()
+        wakeJob?.cancel()
+        if (wake != null && (!passFailed || outcome != Outcome.BLOCKED)) {
+            val wait = maxOf(if (outcome == Outcome.SYNCED) 0L else 2_000L, wake - System.currentTimeMillis())
             wakeJob = graph.scope.launch { delay(wait); trigger() }
             scheduleBackgroundWork(wait)
         }
-        completed
+        outcome
     }
 
     private fun registerBackgroundWork() {

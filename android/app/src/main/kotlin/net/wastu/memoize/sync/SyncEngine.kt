@@ -21,6 +21,7 @@ class SyncEngine(
     private val lock = Mutex()
 
     suspend fun synchronizeOnce(force: Boolean = false) = lock.withLock {
+        if ((notes.metadata("serverRetryAt")?.toLongOrNull() ?: 0) > clock()) return@withLock
         if (force) {
             notes.setMetadata("authenticationPaused", "false")
             notes.setMetadata("retryAt", "")
@@ -35,6 +36,9 @@ class SyncEngine(
         } catch (error: CancellationException) { throw error }
         catch (error: Exception) {
             val failure = classifyFailure(error, notes.metadata("retryAttempts")?.toIntOrNull() ?: 0)
+            if (error is MemosApiException && error.retryAfterMillis != null && failure.retryable) {
+                notes.setMetadata("serverRetryAt", failure.retryAt.toString())
+            }
             notes.setMetadata("retryAttempts", failure.attempts.toString())
             notes.setMetadata("authenticationPaused", failure.needsAuthentication.toString())
             notes.setMetadata("retryAt", if (failure.retryable) failure.retryAt.toString() else "")
@@ -45,6 +49,7 @@ class SyncEngine(
     /** Durable retry and Undo deadlines drive foreground wakeups and persistent work requests. */
     suspend fun nextWake(): Long? {
         if (notes.metadata("authenticationPaused") == "true") return null
+        notes.metadata("serverRetryAt")?.toLongOrNull()?.takeIf { it > clock() }?.let { return it }
         notes.metadata("retryAt")?.toLongOrNull()?.takeIf { it > clock() }?.let { return it }
         val candidates = mutableListOf<Long>()
         val cleanup = notes.attachmentCleanup()
@@ -110,8 +115,10 @@ class SyncEngine(
             } catch (error: CancellationException) { throw error }
             catch (error: Exception) {
                 val failure = classifyFailure(error, operation.attempts)
-                if (notes.get(operation.noteId) != null) notes.recordFailure(operation.noteId,
-                    error.message ?: "Sync could not finish. Saved work remains on this device.", failure.retryAt, failure.attempts)
+                notes.recordFailure(operation.noteId,
+                    if (failure.retryable) "Waiting to sync" else error.message ?: "Sync could not finish.",
+                    failure.retryAt, failure.attempts, revision = operation.revision,
+                    showOnNote = !failure.retryable && !failure.needsAuthentication)
                 if (failure.haltPass) throw error
                 if (failure.retryable) transient = error
             }

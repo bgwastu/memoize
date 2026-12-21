@@ -16,7 +16,7 @@ import net.wastu.memoize.updates.AndroidUpdate
 import java.io.File
 
 data class ConnectionSettings(val server: String = "", val account: String = "", val connected: Boolean = false)
-data class SyncStatus(val message: String = "On this device", val busy: Boolean = false, val needsAuthentication: Boolean = false)
+data class SyncStatus(val message: String = "On this device", val busy: Boolean = false, val needsAuthentication: Boolean = false, val offline: Boolean = false)
 
 interface ConnectionService {
     val settings: StateFlow<ConnectionSettings>

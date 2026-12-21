@@ -1,12 +1,18 @@
 import AppKit
 import MemoizeCore
 
-@MainActor final class LibraryWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, NSWindowDelegate {
-    let window: NSWindow
+@MainActor final class NotesSidebar: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
+    private let editor: NoteEditor
+    let root = WindowBackgroundView()
+    var isVisible: Bool { !root.isHidden }
+    var focused: Bool { editor.panel.firstResponder === search.currentEditor() && search.currentEditor() != nil || editor.panel.firstResponder === table }
+    private var expansion: CGFloat = 0
+    private var shift: CGFloat = 0
+    var overlay: Bool { isVisible && expansion == 0 }
     let search = NSSearchField()
     private let tags = NSButton()
     private let tagMenu = NSMenu()
-    let table = NSTableView()
+    let table = SidebarTable()
     let status = NSTextField(labelWithString:"")
     private let empty = NSTextField(wrappingLabelWithString:"No notes yet\n⌘N")
     var notes: [NoteSummary] = []
@@ -19,14 +25,27 @@ import MemoizeCore
     private(set) var selectedTag: String?
     private var displayedQuery = ""
 
-    override init() {
-        window = NSWindow(contentRect:NSRect(x:80,y:170,width:370,height:630),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
+    init(editor: NoteEditor) {
+        self.editor = editor
         super.init()
-        window.title = "Memoize"; window.minSize = NSSize(width:310,height:330); window.isReleasedWhenClosed = false
-        window.delegate = self
-        if !ProcessInfo.processInfo.arguments.contains("--smoke-test") { window.setFrameAutosaveName("Library") }
-        window.collectionBehavior = [.canJoinAllSpaces,.fullScreenAuxiliary,.canJoinAllApplications,.participatesInCycle]
-        let root = WindowBackgroundView(); window.contentView = root
+        let content = editor.panel.contentView!
+        root.isHidden = true
+        root.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(root)
+        let divider = NSBox()
+        divider.boxType = .separator
+        divider.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(divider)
+        NSLayoutConstraint.activate([
+            root.topAnchor.constraint(equalTo:content.topAnchor,constant:28),
+            root.bottomAnchor.constraint(equalTo:content.bottomAnchor),
+            root.leadingAnchor.constraint(equalTo:content.leadingAnchor),
+            root.widthAnchor.constraint(equalToConstant:310),
+            divider.trailingAnchor.constraint(equalTo:root.trailingAnchor),
+            divider.widthAnchor.constraint(equalToConstant:1),
+            divider.topAnchor.constraint(equalTo:root.topAnchor),
+            divider.bottomAnchor.constraint(equalTo:root.bottomAnchor)
+        ])
         let header = NSStackView(); header.orientation = .horizontal; header.spacing = 8; header.alignment = .centerY
         search.placeholderString = "Search all notes"; search.delegate = self; search.sendsSearchStringImmediately = true
         search.translatesAutoresizingMaskIntoConstraints = false; header.addArrangedSubview(search)
@@ -37,6 +56,9 @@ import MemoizeCore
         tags.image = NSImage(systemSymbolName:"line.3.horizontal.decrease",accessibilityDescription:"Filter tags")
         tags.toolTip = "Filter tags"; tags.setAccessibilityLabel("Filter tags")
         tags.widthAnchor.constraint(equalToConstant:32).isActive = true; header.addArrangedSubview(tags)
+        let close = NSButton(image:NSImage(systemSymbolName:"sidebar.left",accessibilityDescription:"Close sidebar")!,target:self,action:#selector(hide))
+        close.isBordered = false; close.toolTip = "Close sidebar (Esc)"
+        header.addArrangedSubview(close)
         let new = NSButton(image:NSImage(systemSymbolName:"square.and.pencil",accessibilityDescription:"New note")!,target:self,action:#selector(newAction))
         new.bezelStyle = .accessoryBarAction; new.isBordered = false; new.toolTip = "New note (⌘N)"; header.addArrangedSubview(new)
         root.addSubview(header); header.translatesAutoresizingMaskIntoConstraints = false
@@ -46,6 +68,7 @@ import MemoizeCore
         table.rowHeight = 76; table.style = .plain; table.backgroundColor = .windowBackgroundColor
         table.autoresizingMask = [.width]
         table.dataSource = self; table.delegate = self; table.target = self; table.action = #selector(openSelection)
+        table.dismiss = { [weak self] in self?.hide() }
         table.setAccessibilityLabel("Notes by creation date")
         let scroll = NSScrollView(); scroll.documentView = table; scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true; scroll.drawsBackground = false
         scroll.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(scroll)
@@ -58,7 +81,7 @@ import MemoizeCore
             status.leadingAnchor.constraint(equalTo:root.leadingAnchor,constant:18),status.trailingAnchor.constraint(equalTo:root.trailingAnchor,constant:-18),status.bottomAnchor.constraint(equalTo:root.bottomAnchor,constant:-12),
             empty.centerXAnchor.constraint(equalTo:scroll.centerXAnchor),empty.centerYAnchor.constraint(equalTo:scroll.centerYAnchor),empty.widthAnchor.constraint(equalToConstant:270)
         ])
-        clampToScreen(window)
+
     }
     func update(_ notes: [NoteSummary], tagValues: [String], selected: String?, query: String = "") {
         let changed = self.notes != notes || displayedQuery != query; self.notes = notes; displayedQuery = query
@@ -80,20 +103,64 @@ import MemoizeCore
         updateFilterAppearance()
     }
     func show(searching: Bool = false, focus: Bool = true) {
-        if NSApp.isHidden { NSApp.unhide(nil) }
-        if focus { onShow?() }
-        clampToScreen(window)
-        if focus { NSApp.activate(); window.makeKeyAndOrderFront(nil) }
-        else { window.orderFront(nil) }
-        if searching { window.makeFirstResponder(search) }
-        onVisibilityChange?(true)
+        onShow?()
+        let panel = editor.panel
+        if !isVisible {
+            var frame = panel.frame
+            let bounds = (panel.screen ?? NSScreen.main)?.visibleFrame ?? frame
+            onVisibilityChange?(true)
+            if frame.width + 310 <= bounds.width && !panel.styleMask.contains(.fullScreen) {
+                expansion = 310
+                shift = min(expansion,max(0,frame.minX - bounds.minX))
+                frame.origin.x -= shift
+                frame.size.width += expansion
+                editor.editorLeading.constant = expansion
+                panel.setFrame(frame,display:false)
+                panel.minSize.width = 330 + expansion
+            }
+            root.isHidden = false
+            panel.contentView?.layoutSubtreeIfNeeded()
+        }
+        if focus {
+            NSApp.activate()
+            panel.makeKeyAndOrderFront(nil)
+            panel.makeFirstResponder(searching ? search : table)
+        }
     }
-    func hide() { window.orderOut(nil); onVisibilityChange?(false) }
-    func windowDidMiniaturize(_ notification: Notification) { onVisibilityChange?(false) }
-    func windowDidDeminiaturize(_ notification: Notification) { onVisibilityChange?(true) }
-    func windowShouldClose(_ sender: NSWindow) -> Bool {
-        hide()
-        return false
+
+    @objc func hide() {
+        guard isVisible else { return }
+        let panel = editor.panel
+        if focused { panel.makeFirstResponder(editor.textView) }
+        root.isHidden = true
+        if expansion > 0 {
+            var frame = panel.frame
+            panel.minSize.width = 330
+            frame.size.width -= expansion
+            frame.origin.x += shift
+            editor.editorLeading.constant = 0
+            panel.setFrame(frame,display:true)
+            expansion = 0
+        }
+        onVisibilityChange?(false)
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
+        guard !textView.hasMarkedText() else { return false }
+        switch command {
+        case #selector(NSResponder.cancelOperation(_:)): hide()
+        case #selector(NSResponder.insertNewline(_:)):
+            guard displayedQuery == search.stringValue, !notes.isEmpty else { return true }
+            onSelect?(notes[max(0,table.selectedRow)].id)
+        case #selector(NSResponder.moveDown(_:)), #selector(NSResponder.moveUp(_:)):
+            guard !notes.isEmpty else { return true }
+            let delta = command == #selector(NSResponder.moveDown(_:)) ? 1 : -1
+            let row = max(0,min(notes.count - 1,table.selectedRow + delta))
+            table.selectRowIndexes(IndexSet(integer:row),byExtendingSelection:false)
+            table.scrollRowToVisible(row)
+        default: return false
+        }
+        return true
     }
     func filter(_ tag: String) {
         selectedTag = tag; search.stringValue = ""; updateFilterAppearance(); onSearch?("",selectedTag); show()
@@ -122,6 +189,15 @@ import MemoizeCore
     @objc private func openSelection() { if notes.indices.contains(table.selectedRow) { onSelect?(notes[table.selectedRow].id) } }
     @objc private func newAction() { onNew?() }
     @objc private func settingsAction() { onSettings?() }
+}
+
+final class SidebarTable: NSTableView {
+    var dismiss: (() -> Void)?
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53 { dismiss?(); return }
+        if event.keyCode == 36 || event.keyCode == 76 { sendAction(action,to:target); return }
+        super.keyDown(with:event)
+    }
 }
 
 final class WindowBackgroundView: NSView {

@@ -8,11 +8,11 @@ import Sparkle
 
 @MainActor final class AppController: NSObject, NSApplicationDelegate {
     private(set) var editor: NoteEditor!
-    private(set) var library: LibraryWindow!
+    private(set) var library: NotesSidebar!
     private let settings = SettingsWindow()
     private let captureMonitor = ScreenCaptureMonitor()
-    private var statusItem: NSStatusItem?
-    private var statusMenu: NSMenu?
+    private let presence = AppPresence()
+    private var loginLaunch = false
     private var store: LocalStore?
     private var sync: SyncEngine?
     private var client: MemosClient?
@@ -92,7 +92,10 @@ import Sparkle
     func applicationDidFinishLaunching(_ notification: Notification) {
         UserDefaults.standard.register(defaults:["showDock":true,"showMenuBar":true,"pinned":true])
         AppAppearance.saved.apply()
-        NSApp.setActivationPolicy(UserDefaults.standard.bool(forKey:"showDock") ? .regular : .accessory)
+        // The launch Apple event is only available during synchronous startup.
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        loginLaunch = event?.paramDescriptor(forKeyword:keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
+            || event?.paramDescriptor(forKeyword:keyAELaunchedAsLogInItem) != nil
         #if !DEBUG
         if !ProcessInfo.processInfo.arguments.contains("--smoke-test"),
            !ProcessInfo.processInfo.arguments.contains("--connect-stdin") {
@@ -100,7 +103,7 @@ import Sparkle
             settings.model.updater = updater?.updater
         }
         #endif
-        editor = NoteEditor(); library = LibraryWindow(); installMenus(); connectUI()
+        editor = NoteEditor(); library = NotesSidebar(editor:editor); installMenus(); connectUI()
         KeyboardShortcuts.onKeyUp(for:.toggleNote) { [weak self] in self?.toggleNote() }
         KeyboardShortcuts.onKeyUp(for:.toggleLibrary) { [weak self] in self?.toggleLibrary() }
         network.pathUpdateHandler = { [weak self] path in
@@ -129,12 +132,12 @@ import Sparkle
             let namespace = UserDefaults.standard.string(forKey:"namespace") ?? "local"
             try await openStore(namespace:namespace)
             let presentationReady = ProcessInfo.processInfo.arguments.contains("--presentation-ready")
-            let showNote = !presentationReady
+            let showNote = !presentationReady && !loginLaunch
             if let id = try await store?.metadata("selected"), all.contains(where:{ $0.id == id }) { openNote(id,show:showNote) }
             else if let id = all.first?.id { openNote(id,show:showNote) }
             else { newNote(show:showNote,notify:false) }
             await resumeConnection()
-            if !presentationReady, UserDefaults.standard.string(forKey:"namespace") == nil { settings.show() }
+            if showNote, UserDefaults.standard.string(forKey:"namespace") == nil { settings.show() }
         } catch {
             showError(error)
             if ProcessInfo.processInfo.arguments.contains("--smoke-test") || ProcessInfo.processInfo.arguments.contains("--connect-stdin") {
@@ -194,11 +197,13 @@ import Sparkle
         editor.attachmentStrip.onDownload = { [weak self] in self?.downloadAttachment($0) }
         library.onSelect = { [weak self] id in
             guard let self else { return }
+            if library.overlay { library.hide() }
             openNote(id,find:library.search.stringValue.isEmpty ? nil : library.search.stringValue)
         }
-        library.onNew = { [weak self] in self?.newNote() }
+        editor.onCollapse = { [weak self] in self?.library.hide() }
+        library.onNew = { [weak self] in self?.library.hide(); self?.newNote() }
         library.onShow = { [weak self] in
-            guard let self, !editor.panel.isVisible else { return }
+            guard let self, !editor.panel.isVisible || editor.panel.isMiniaturized || NSApp.isHidden else { return }
             editor.show()
         }
         library.onVisibilityChange = { [weak self] in self?.editor.setLibraryVisible($0) }
@@ -206,8 +211,10 @@ import Sparkle
         library.onSettings = { [weak self] in self?.settings.show() }
         library.onSearch = { [weak self] _,_ in self?.scheduleSearch() }
         settings.model.connect = { [weak self] server,token in try await self?.configure(server:server,token:token) }
-        settings.model.onMenuBarVisibility = { [weak self] in self?.setMenuBarVisible($0) }
-        settings.model.onActivationPolicyChange = { [weak self] in guard let self else { return }; self.setMenuBarVisible(self.settings.model.menuBar) }
+        settings.model.onPresenceChange = { [weak self] in
+            guard let self else { return }
+            presence.apply(settings.model)
+        }
         settings.model.onScreenSharePrivacyChange = { [weak self] _ in self?.applyNativePrivacy() }
         captureMonitor.onChange = { [weak self] captured in
             self?.editor.updateNativeCapturePrivacy(NativeWindowPrivacy.isEnabled,captured:captured)
@@ -215,7 +222,6 @@ import Sparkle
         applyNativePrivacy()
     }
     private func setPinnedWindows(_ pinned: Bool) {
-        library.window.level = pinned ? .floating : .normal
         settings.pinned = pinned
     }
     private func configure(server value: String, token replacement: String) async throws {
@@ -866,18 +872,17 @@ import Sparkle
         }
     }
     @objc private func toggleNote() {
-        if NSApp.isHidden || !NSApp.windows.contains(where:{ $0.isVisible && !$0.isMiniaturized }) { showNoteAlone() }
+        if NSApp.isHidden || !editor.panel.isVisible || editor.panel.isMiniaturized { showNoteAlone() }
         else {
-            // Close these before hiding so unhide cannot bring them back with the note.
-            library.hide(); settings.loadedWindow?.orderOut(nil); hideApp()
+            hideApp()
         }
     }
-    private func showNoteAlone() {
-        if current == nil { newNote(show:false) }
-        editor.show()
-        library.hide(); settings.loadedWindow?.orderOut(nil)
+    private func collapseAuxiliaryViews() {
+        library.hide()
+        settings.loadedWindow?.orderOut(nil)
     }
-    private func showApp() {
+    private func showNoteAlone() {
+        collapseAuxiliaryViews()
         if current == nil { newNote(show:false) }
         editor.show()
     }
@@ -893,20 +898,21 @@ import Sparkle
     }
     private func hideEditor() {
         flush(); rememberPosition(immediate:true)
-        editor.panel.orderOut(nil)
+        library.hide(); editor.panel.orderOut(nil)
     }
     @objc private func hideApp() { NSApp.hide(nil) }
     func applicationWillHide(_ notification: Notification) {
+        collapseAuxiliaryViews()
         flush(); rememberPosition(immediate:true)
     }
     @objc private func newAction() { newNote() }
     private func toggleLibrary() {
-        if library.window.isVisible, !library.window.isMiniaturized, !NSApp.isHidden { library.hide(); editor.show() }
+        if library.isVisible, !NSApp.isHidden { library.hide(); editor.show() }
         else { library.show() }
     }
     @objc private func libraryAction() { toggleLibrary() }
     @objc private func cycleWindow() {
-        if NSApp.keyWindow === editor.panel { library.show() }
+        if !library.focused { library.show() }
         else { editor.show() }
     }
     @objc private func globalSearchAction() { library.show(searching:true) }
@@ -980,31 +986,14 @@ import Sparkle
         status.addItem(item("Sync Now",#selector(syncAction))); status.addItem(item("Settings…",#selector(settingsAction))); status.addItem(.separator())
         if let statusUpdates = updates.copy() as? NSMenuItem { status.addItem(statusUpdates) }
         let statusQuit = item("Quit Memoize",#selector(NSApplication.terminate(_:))); statusQuit.target = NSApp; status.addItem(statusQuit)
-        statusMenu = status
-        setMenuBarVisible(UserDefaults.standard.bool(forKey:"showMenuBar"))
-    }
-    /// `text.page` matches the app icon at menu-bar size: a page with two long lines and one short line.
-    private func menuBarImage() -> NSImage {
-        let symbol = NSImage(systemSymbolName:"text.page",accessibilityDescription:"Memoize") ?? NSImage(systemSymbolName:"note.text",accessibilityDescription:"Memoize")!
-        let image = symbol.withSymbolConfiguration(.init(pointSize:16,weight:.medium)) ?? symbol
-        image.isTemplate = true
-        return image
-    }
-    private func setMenuBarVisible(_ visible: Bool) {
-        if let statusItem { NSStatusBar.system.removeStatusItem(statusItem); self.statusItem = nil }
-        NativeWindowPrivacy.statusBarWindow = nil
-        guard visible, let statusMenu else { return }
-        let item = NSStatusBar.system.statusItem(withLength:NSStatusItem.squareLength)
-        item.menu = statusMenu
-        item.button?.image = menuBarImage()
-        item.isVisible = true
-        statusItem = item
-        NativeWindowPrivacy.statusBarWindow = item.button?.window
+        presence.menu = status
+        presence.apply(settings.model)
     }
     private func showError(_ error: any Error) { statusText = error.localizedDescription; syncState = .failed; showStatus(); library?.status.stringValue = statusText }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { showApp(); return true }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { if !editor.panel.isVisible || NSApp.isHidden || editor.panel.isMiniaturized { showNoteAlone() } else { editor.show() }; return true }
     func applicationDidBecomeActive(_ notification: Notification) {
+        presence.apply(settings.model)
         Task { if let sync { await sync.schedule(after:0.5) } else { await resumeConnection() } }
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -1174,16 +1163,13 @@ import Sparkle
         guard editor.textView.string == source else { throw MemoizeError.message("Navigation restored stale source.") }
         let wasPinned = editor.panel.level == .floating
         editor.setPinned(true); library.show()
-        guard library.window.level == editor.panel.level,
-              NSApp.orderedWindows.first(where:{ $0 === library.window || $0 === editor.panel }) === library.window else { throw MemoizeError.message("Pinned library did not appear above the editor.") }
-        editor.setPinned(false)
-        guard library.window.level == .normal else { throw MemoizeError.message("Unpin did not restore the library level.") }
+        guard library.root.window === editor.panel, library.isVisible else { throw MemoizeError.message("Sidebar must share the editor panel.") }
         editor.setPinned(wasPinned)
         let menuBarWasVisible = settings.model.menuBar
         settings.model.menuBar = false
-        guard statusItem == nil else { throw MemoizeError.message("Menu-bar setting did not hide the icon.") }
+        guard presence.item == nil else { throw MemoizeError.message("Menu-bar setting did not hide the icon.") }
         settings.model.menuBar = true
-        guard let item = statusItem, item.isVisible, item.button?.image != nil, let window = item.button?.window, NativeWindowPrivacy.isStatusItemWindow(window) else { throw MemoizeError.message("Menu-bar setting did not restore the icon.") }
+        guard let item = presence.item, item.isVisible, item.button?.image != nil, let window = item.button?.window, NativeWindowPrivacy.isStatusItemWindow(window) else { throw MemoizeError.message("Menu-bar setting did not restore the icon.") }
         settings.model.menuBar = menuBarWasVisible
         try await smokeEdit { self.settings.show() }
         try await Task.sleep(for:.milliseconds(500))
@@ -1191,12 +1177,12 @@ import Sparkle
         guard NSApp.isHidden else { throw MemoizeError.message("The global shortcut did not hide the entire app.") }
         try await Task.sleep(for:.milliseconds(500))
         try await smokeEdit { self.toggleNote() }; try await Task.sleep(for:.milliseconds(500))
-        guard !NSApp.isHidden, !library.window.isVisible, editor.panel.isVisible,
-              settings.loadedWindow?.isVisible != true else { throw MemoizeError.message("The global shortcut reopened the notes list or Settings: hidden=\(NSApp.isHidden), library=\(library.window.isVisible), editor=\(editor.panel.isVisible), settings=\(settings.loadedWindow?.isVisible == true).") }
+        guard !NSApp.isHidden, !library.isVisible, editor.panel.isVisible,
+              settings.loadedWindow?.isVisible != true else { throw MemoizeError.message("The global shortcut reopened the notes list or Settings: hidden=\(NSApp.isHidden), library=\(library.isVisible), editor=\(editor.panel.isVisible), settings=\(settings.loadedWindow?.isVisible == true).") }
         settings.loadedWindow?.performClose(nil)
         try await smokeEdit { self.toggleNote() }; try await Task.sleep(for:.milliseconds(500))
         try await smokeEdit { self.toggleNote() }; try await Task.sleep(for:.milliseconds(500))
-        guard settings.loadedWindow?.isVisible != true, !library.window.isVisible, editor.panel.isVisible else { throw MemoizeError.message("Restoring the note reopened the notes list or Settings.") }
+        guard settings.loadedWindow?.isVisible != true, !library.isVisible, editor.panel.isVisible else { throw MemoizeError.message("Restoring the note reopened the notes list or Settings.") }
         library.show(focus:false); editor.show()
         for _ in 0..<80 {
             if NSApp.isActive { break }
@@ -1205,12 +1191,12 @@ import Sparkle
         guard NSApp.isActive else { throw MemoizeError.message("macOS did not grant the test app foreground activation after restoring it. Keyboard-focus checks require an interactive foreground session.") }
         let insertion = editor.textView.selectedRange()
         try await smokeKey("`",code:50,modifiers:.command)
-        guard library.window.isKeyWindow else { throw MemoizeError.message("Cmd+` did not focus the library: active=\(NSApp.isActive), editorKey=\(editor.panel.isKeyWindow), key=\(String(describing:NSApp.keyWindow)).") }
+        guard library.focused else { throw MemoizeError.message("Cmd+` did not focus the library: active=\(NSApp.isActive), editorKey=\(editor.panel.isKeyWindow), key=\(String(describing:NSApp.keyWindow)).") }
         try await smokeKey("`",code:50,modifiers:.command)
         guard editor.panel.isKeyWindow, editor.panel.firstResponder === editor.textView,
               editor.textView.selectedRange() == insertion else { throw MemoizeError.message("Cmd+` did not return to the editor insertion point.") }
-        try await smokeEdit { self.library.window.performClose(nil) }
-        guard !NSApp.isHidden, !library.window.isVisible, editor.panel.isVisible, editor.libraryToggle.state == .off else { throw MemoizeError.message("Closing the library affected the app or left its toggle active.") }
+        try await smokeEdit { self.library.hide() }
+        guard !NSApp.isHidden, !library.isVisible, editor.panel.isVisible, editor.libraryToggle.state == .off else { throw MemoizeError.message("Closing the library affected the app or left its toggle active.") }
         try await Task.sleep(for:.milliseconds(100))
         try await smokeEdit { self.library.show() }; try await Task.sleep(for:.milliseconds(100))
         guard editor.panel.isVisible else { throw MemoizeError.message("Opening the library did not restore the note.") }
@@ -1222,13 +1208,11 @@ import Sparkle
         library.search.stringValue = "quiet"
         try await refresh()
         guard library.notes.count == 1, library.notes.first?.excerpt?.contains("quieter") == true else { throw MemoizeError.message("Global search omitted the matching excerpt.") }
-        try captureSmokeWindow(library.window,name:"find-library")
+        try captureSmokeWindow(editor.panel,name:"find-library")
         library.search.stringValue = ""; try await refresh()
         editor.textView.setSelectedRange(NSRange(location:source.utf16.count,length:0))
         try await Task.sleep(for:.milliseconds(250))
-        for (name,window) in [("editor",editor.panel as NSWindow),("library",library.window)] {
-            try captureSmokeWindow(window,name:name)
-        }
+        try captureSmokeWindow(editor.panel,name:"editor")
         let bitmap = try requireSmoke(NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:640,pixelsHigh:280,bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,isPlanar:false,colorSpaceName:.deviceRGB,bytesPerRow:0,bitsPerPixel:0))
         NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep:bitmap)
         NSColor.systemTeal.setFill(); NSRect(x:0,y:0,width:640,height:280).fill()
@@ -1673,8 +1657,8 @@ import Sparkle
         editor.textView.setSelectedRange(selection)
         editor.panel.performClose(nil)
         await saveQueue?.value; await positionTask?.value
-        guard !NSApp.isHidden, !editor.panel.isVisible, library.window.isVisible else {
-            throw MemoizeError.message("Closing the note editor hid the notes list or the app.")
+        guard !NSApp.isHidden, !editor.panel.isVisible, !library.isVisible else {
+            throw MemoizeError.message("Closing the editor left the sidebar open.")
         }
         let reopenedStore = try LocalStore(directory:store.directory)
         guard let committed = try await reopenedStore.note(id),
@@ -1682,34 +1666,35 @@ import Sparkle
               committed.cursor == selection.location, committed.selectionLength == selection.length else {
             throw MemoizeError.message("Closing the editor did not retain the latest source and cursor on disk.")
         }
+        library.show()
         let row = try requireSmoke(library.notes.firstIndex(where:{ $0.id == id }))
         library.table.selectRowIndexes(IndexSet(integer:row),byExtendingSelection:false)
         guard NSApp.sendAction(try requireSmoke(library.table.action),to:library.table.target,from:library.table),
-              editor.panel.isVisible, library.window.isVisible,
+              editor.panel.isVisible, library.isVisible,
               editor.textView.string == "Close saves this note.\nLast edit before closing.",
               editor.textView.selectedRange() == selection else {
             throw MemoizeError.message("The retained notes list could not reopen the saved note.")
         }
-        FileHandle.standardOutput.write(Data("Editor Close passed: list remains visible, latest source and cursor survive store reopen, and the list reopens the note.\n".utf8))
+        FileHandle.standardOutput.write(Data("Editor Close passed: sidebar collapses, latest source and cursor survive store reopen, and the list reopens the note.\n".utf8))
     }
     private func smokeMenuAndDeletion() async throws {
         guard let store else { throw MemoizeError.message("Missing menu test store.") }
         let kept = try await store.saveEdit(Note(),content:"Keep this note",tags:[],cursor:4,selectionLength:0,scroll:0)
         draft = nil; install(kept,show:true); try await refresh()
         library.show()
-        guard editor.libraryToggle.state == .on, library.window.level == editor.panel.level else { throw MemoizeError.message("The menu did not float with the note or activate its toggle.") }
+        guard editor.libraryToggle.state == .on, library.root.window === editor.panel else { throw MemoizeError.message("The menu did not float with the note or activate its toggle.") }
         editor.toolbar.hasToast = true
         try captureSmokeWindow(editor.panel,name:"menu-toggle-active")
         showStatus()
-        library.window.performClose(nil)
-        guard !NSApp.isHidden, !library.window.isVisible, editor.panel.isVisible,
+        library.hide()
+        guard !NSApp.isHidden, !library.isVisible, editor.panel.isVisible,
               editor.libraryToggle.state == .off else { throw MemoizeError.message("Closing the menu hid the app.") }
         editor.libraryToggle.performClick(nil)
-        guard library.window.isVisible, editor.libraryToggle.state == .on else { throw MemoizeError.message("The menu toggle did not open the menu.") }
+        guard library.isVisible, editor.libraryToggle.state == .on else { throw MemoizeError.message("The menu toggle did not open the menu.") }
         editor.libraryToggle.performClick(nil)
-        guard !library.window.isVisible, editor.libraryToggle.state == .off else { throw MemoizeError.message("The menu toggle did not close the menu.") }
+        guard !library.isVisible, editor.libraryToggle.state == .off else { throw MemoizeError.message("The menu toggle did not close the menu.") }
         editor.show()
-        guard !library.window.isVisible else { throw MemoizeError.message("Focusing the note reopened the closed menu.") }
+        guard !library.isVisible else { throw MemoizeError.message("Focusing the note reopened the closed menu.") }
         guard editor.panel.allowsToolTipsWhenApplicationIsInactive,
               editor.libraryToggle.toolTip == "Show notes (⌥⌘L)" else { throw MemoizeError.message("Inactive note controls lost their tooltips.") }
         newNote()
@@ -1919,7 +1904,7 @@ import Sparkle
         }
         settings.model.hideNotesInScreenShares = true
         guard NativeWindowPrivacy.isEnabled, SettingsModel().hideNotesInScreenShares,
-              editor.panel.sharingType == .none, library.window.sharingType == .none else {
+              editor.panel.sharingType == .none, library.root.window === editor.panel else {
             throw MemoizeError.message("Enabling privacy in Settings did not persist and protect note windows.")
         }
         var captured: Bool? = false
@@ -1995,7 +1980,7 @@ import Sparkle
             try await Task.sleep(for:.milliseconds(150))
             let reopened = SettingsWindow(); reopened.show()
             defer { reopened.loadedWindow?.orderOut(nil) }
-            let windows = [editor.panel,library.window,try requireSmoke(settings.loadedWindow),try requireSmoke(reopened.loadedWindow)]
+            let windows = [editor.panel as NSWindow,try requireSmoke(settings.loadedWindow),try requireSmoke(reopened.loadedWindow)]
             guard AppAppearance.saved == theme, reopened.model.appearance == theme,
                   windows.allSatisfy({ $0.effectiveAppearance.bestMatch(from:[.aqua,.darkAqua]) == name }),
                   editor.textView.effectiveAppearance.bestMatch(from:[.aqua,.darkAqua]) == name else { throw MemoizeError.message("The saved theme didn't reach existing and newly opened windows.") }
@@ -2007,7 +1992,6 @@ import Sparkle
             guard let background, let foreground,
                   theme == .dark ? background.redComponent < 0.25 && foreground.redComponent > 0.8 : background.redComponent > 0.85 && foreground.redComponent < 0.2 else { throw MemoizeError.message("The editor's text and background didn't adapt to its theme.") }
             try captureSmokeWindow(editor.panel,name:"appearance-" + theme.rawValue + "-editor")
-            try captureSmokeWindow(library.window,name:"appearance-" + theme.rawValue + "-library")
             try captureSmokeWindow(reopened.loadedWindow!,name:"appearance-" + theme.rawValue + "-settings")
         }
         settings.model.appearance = .auto

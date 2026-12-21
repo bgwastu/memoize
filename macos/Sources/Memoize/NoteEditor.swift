@@ -6,6 +6,15 @@ import MemoizeCore
 
 @MainActor final class NoteEditor: NSObject, NSTextViewDelegate, @MainActor NSTextStorageDelegate, NSWindowDelegate, NSPopoverDelegate {
     let panel: FloatingPanel
+    private(set) var editorLeading: NSLayoutConstraint!
+    private let savesFrame = !ProcessInfo.processInfo.arguments.contains("--smoke-test")
+    private func saveEditorFrame() {
+        if savesFrame && libraryToggle.state == .off { panel.saveFrame(usingName:"FloatingNote") }
+    }
+    func windowDidMove(_ notification: Notification) { saveEditorFrame() }
+    func windowDidEndLiveResize(_ notification: Notification) { saveEditorFrame() }
+    func windowWillMiniaturize(_ notification: Notification) { onCollapse?() }
+    var onCollapse: (() -> Void)?
     let textView: SourceTextView
     let scrollView = NSScrollView()
     let header = HoverHeader(frame:.zero)
@@ -55,7 +64,7 @@ import MemoizeCore
         panel.allowsToolTipsWhenApplicationIsInactive = true
         panel.collectionBehavior = [.canJoinAllSpaces,.fullScreenAuxiliary,.canJoinAllApplications,.participatesInCycle]
         panel.isFloatingPanel = true; panel.delegate = self
-        if !ProcessInfo.processInfo.arguments.contains("--smoke-test") { panel.setFrameAutosaveName("FloatingNote") }
+        if savesFrame { panel.setFrameUsingName("FloatingNote") }
         setPinned(UserDefaults.standard.object(forKey:"pinned") as? Bool ?? true)
         let content = WindowBackgroundView(); panel.contentView = content
         header.translatesAutoresizingMaskIntoConstraints = false; content.addSubview(header)
@@ -71,7 +80,8 @@ import MemoizeCore
         updateHeaderVisibility(revealed:false)
         let layout = NSStackView(); layout.orientation = .vertical; layout.spacing = 0; layout.alignment = .leading
         layout.translatesAutoresizingMaskIntoConstraints = false; content.addSubview(layout)
-        NSLayoutConstraint.activate([layout.leadingAnchor.constraint(equalTo:content.leadingAnchor),layout.trailingAnchor.constraint(equalTo:content.trailingAnchor),layout.topAnchor.constraint(equalTo:content.topAnchor,constant:28),layout.bottomAnchor.constraint(equalTo:content.bottomAnchor)])
+        editorLeading = layout.leadingAnchor.constraint(equalTo:content.leadingAnchor)
+        NSLayoutConstraint.activate([editorLeading,layout.trailingAnchor.constraint(equalTo:content.trailingAnchor),layout.topAnchor.constraint(equalTo:content.topAnchor,constant:28),layout.bottomAnchor.constraint(equalTo:content.bottomAnchor)])
 
         scrollView.hasVerticalScroller = true; scrollView.autohidesScrollers = true; scrollView.drawsBackground = false
         scrollView.borderType = .noBorder; scrollView.documentView = textView; scrollView.translatesAutoresizingMaskIntoConstraints = false
@@ -249,6 +259,7 @@ import MemoizeCore
     func show() {
         clampToScreen(panel)
         if NSApp.isHidden { NSApp.unhide(nil) }
+        if panel.isMiniaturized { panel.deminiaturize(nil) }
         NSApp.activate(); panel.makeKeyAndOrderFront(nil); panel.makeFirstResponder(textView)
         header.refreshHover(); toolbar.refreshHover()
     }

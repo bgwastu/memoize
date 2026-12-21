@@ -23,11 +23,12 @@ extension KeyboardShortcuts.Name {
     @Published var appearance = AppAppearance.saved {
         didSet { UserDefaults.standard.set(appearance.rawValue,forKey:"appearance"); appearance.apply() }
     }
+    @Published var presenceError: String?
     @Published var dock = UserDefaults.standard.object(forKey:"showDock") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(dock,forKey:"showDock"); NSApp.setActivationPolicy(dock ? .regular : .accessory); onActivationPolicyChange?() }
+        didSet { if dock != oldValue { onPresenceChange?() } }
     }
     @Published var menuBar = UserDefaults.standard.object(forKey:"showMenuBar") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(menuBar,forKey:"showMenuBar"); onMenuBarVisibility?(menuBar) }
+        didSet { if menuBar != oldValue { onPresenceChange?() } }
     }
     @Published var hideNotesInScreenShares = UserDefaults.standard.bool(forKey:NativeWindowPrivacy.preferenceKey) {
         didSet {
@@ -38,8 +39,7 @@ extension KeyboardShortcuts.Name {
     }
     @Published var login = SMAppService.mainApp.status == .enabled
     var connect: ((String,String) async throws -> Void)?
-    var onMenuBarVisibility: ((Bool) -> Void)?
-    var onActivationPolicyChange: (() -> Void)?
+    var onPresenceChange: (() -> Void)?
     var onScreenSharePrivacyChange: ((Bool) -> Void)?
     var updater: SPUUpdater?
     var hasSavedToken: Bool {
@@ -86,6 +86,7 @@ private struct GeneralSettings: View {
                 Toggle("Show in menu bar",isOn:$model.menuBar)
             }
             Section("Startup") {
+                if let error = model.presenceError { Text(error).font(.callout).foregroundStyle(.red) }
                 Toggle("Launch at login",isOn:Binding(get:{ model.login },set:{ model.setLogin($0) }))
                 if let error = model.loginError { Text(error).font(.callout).foregroundStyle(.red).textSelection(.enabled) }
             }

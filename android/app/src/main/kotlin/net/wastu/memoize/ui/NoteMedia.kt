@@ -37,14 +37,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import coil.compose.AsyncImage
-import coil.request.ImageRequest
+import coil3.compose.AsyncImage
 import net.wastu.memoize.R
 import net.wastu.memoize.data.NoteAttachment
 import net.wastu.memoize.data.NoteRepository
@@ -120,10 +118,7 @@ fun NoteMediaGrid(
                             .clickable(enabled = onImageClick != null) { onImageClick?.invoke(img) }
                     ) {
                         AsyncImage(
-                            model = ImageRequest.Builder(LocalContext.current)
-                                .data(model)
-                                .crossfade(true)
-                                .build(),
+                            model = model,
                             contentDescription = img.filename,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 240.dp)
@@ -146,10 +141,7 @@ fun NoteMediaGrid(
                                     .clickable(enabled = onImageClick != null) { onImageClick?.invoke(img) }
                             ) {
                                 AsyncImage(
-                                    model = ImageRequest.Builder(LocalContext.current)
-                                        .data(model)
-                                        .crossfade(true)
-                                        .build(),
+                                    model = model,
                                     contentDescription = img.filename,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
@@ -174,10 +166,7 @@ fun NoteMediaGrid(
                                 .clickable(enabled = onImageClick != null) { onImageClick?.invoke(first) }
                         ) {
                             AsyncImage(
-                                model = ImageRequest.Builder(LocalContext.current)
-                                    .data(firstModel)
-                                    .crossfade(true)
-                                    .build(),
+                                model = firstModel,
                                 contentDescription = first.filename,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
@@ -198,10 +187,7 @@ fun NoteMediaGrid(
                                         .clickable(enabled = onImageClick != null) { onImageClick?.invoke(img) }
                                 ) {
                                     AsyncImage(
-                                        model = ImageRequest.Builder(LocalContext.current)
-                                            .data(model)
-                                            .crossfade(true)
-                                            .build(),
+                                        model = model,
                                         contentDescription = img.filename,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize()
@@ -234,10 +220,7 @@ fun NoteMediaGrid(
                                         .clickable(enabled = onImageClick != null) { onImageClick?.invoke(img) }
                                 ) {
                                     AsyncImage(
-                                        model = ImageRequest.Builder(LocalContext.current)
-                                            .data(model)
-                                            .crossfade(true)
-                                            .build(),
+                                        model = model,
                                         contentDescription = img.filename,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize()
@@ -260,10 +243,7 @@ fun NoteMediaGrid(
                                     .clickable(enabled = onImageClick != null) { onImageClick?.invoke(third) }
                             ) {
                                 AsyncImage(
-                                    model = ImageRequest.Builder(LocalContext.current)
-                                        .data(thirdModel)
-                                        .crossfade(true)
-                                        .build(),
+                                    model = thirdModel,
                                     contentDescription = third.filename,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
@@ -280,10 +260,7 @@ fun NoteMediaGrid(
                                     .clickable(enabled = onImageClick != null) { onImageClick?.invoke(fourth) }
                             ) {
                                 AsyncImage(
-                                    model = ImageRequest.Builder(LocalContext.current)
-                                        .data(fourthModel)
-                                        .crossfade(true)
-                                        .build(),
+                                    model = fourthModel,
                                     contentDescription = fourth.filename,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
@@ -372,10 +349,7 @@ fun MediaLightboxDialog(
             Box(Modifier.fillMaxSize()) {
                 val fullModel = remember(attachment, server) { attachmentImageModel(attachment, repository, server, thumbnail = false) }
                 AsyncImage(
-                    model = ImageRequest.Builder(LocalContext.current)
-                        .data(fullModel)
-                        .crossfade(true)
-                        .build(),
+                    model = fullModel,
                     contentDescription = attachment.filename,
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxSize().padding(16.dp)
@@ -448,10 +422,7 @@ fun EditorAttachmentStrip(
                         .clickable(enabled = !busy) { onOpen(attachment) }
                 ) {
                     AsyncImage(
-                        model = ImageRequest.Builder(LocalContext.current)
-                            .data(model)
-                            .crossfade(true)
-                            .build(),
+                        model = model,
                         contentDescription = attachment.filename,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()

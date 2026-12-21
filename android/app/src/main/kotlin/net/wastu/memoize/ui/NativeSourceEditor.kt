@@ -742,18 +742,18 @@ internal class NativeSourceView @JvmOverloads constructor(context: Context, attr
                 if (styledRange.style == SourceStyle.SYNTAX) {
                     val nearby = selectionStart >= 0 && selectionEnd >= 0 &&
                         minOf(selectionStart, selectionEnd) <= range.end && maxOf(selectionStart, selectionEnd) >= range.start
-                    wanted.getOrPut(DerivedKey(range.start, range.end, styledRange.style, if (nearby) 1 else 0)) {
-                        { listOf(ForegroundColorSpan(if (nearby) palette.activeSyntax else palette.syntax), SourceSyntaxSpan()) }
+                    wanted[DerivedKey(range.start, range.end, styledRange.style, if (nearby) 1 else 0)] = {
+                        listOf(ForegroundColorSpan(if (nearby) palette.activeSyntax else palette.syntax), SourceSyntaxSpan())
                     }
-                } else wanted.getOrPut(DerivedKey(range.start, range.end, styledRange.style)) { { sourceStyleSpans(styledRange.style, palette) } }
+                } else wanted[DerivedKey(range.start, range.end, styledRange.style)] = { sourceStyleSpans(styledRange.style, palette) }
             }
             val margins = display.lists.map { paragraph ->
                 // Native measurement includes the current font, letter spacing and tab stops.
                 paragraph to ceil(Layout.getDesiredWidth(body, paragraph.range.start, paragraph.contentStart, paint)).toInt()
             }
             for ((paragraph, margin) in margins) {
-                wanted.getOrPut(DerivedKey(paragraph.range.start, paragraph.range.end, "list", margin)) {
-                    { listOf(LeadingMarginSpan.Standard(0, margin)) }
+                wanted[DerivedKey(paragraph.range.start, paragraph.range.end, "list", margin)] = {
+                    listOf(LeadingMarginSpan.Standard(0, margin))
                 }
             }
             for ((key, spans) in previous) if (key !in wanted) spans.forEach(body::removeSpan)

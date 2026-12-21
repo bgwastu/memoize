@@ -6,10 +6,10 @@ let package = Package(
     platforms: [.macOS("26.0")],
     products: [.executable(name: "Memoize", targets: ["Memoize"])],
     dependencies: [
-        .package(url: "https://github.com/groue/GRDB.swift.git", exact: "7.11.1"),
+        .package(url: "https://github.com/groue/GRDB.swift.git", exact: "7.12.1"),
         .package(url: "https://github.com/sindresorhus/KeyboardShortcuts.git", exact: "3.1.0"),
         .package(url: "https://github.com/swiftlang/swift-markdown.git", exact: "0.9.0"),
-        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.0"),
+        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.0"),
     ],
     targets: [
         .target(name: "MemoizeCore", dependencies: [

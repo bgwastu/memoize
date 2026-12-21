@@ -393,7 +393,7 @@ class MemosClient(
             require(it.matches(Regex("[A-Za-z0-9][A-Za-z0-9-]{0,35}"))) { "The server returned an invalid $kind identity." }
         }
         private fun isLoopback(host: String): Boolean = host in setOf("localhost", "127.0.0.1", "::1", "[::1]")
-        private fun sameOrigin(left: URI, right: URI): Boolean = left.scheme.equals(right.scheme, true) &&
+        internal fun sameOrigin(left: URI, right: URI): Boolean = left.scheme.equals(right.scheme, true) &&
             left.host.equals(right.host, true) && (if (left.port == -1) defaultPort(left) else left.port) ==
             (if (right.port == -1) defaultPort(right) else right.port)
         private fun defaultPort(uri: URI): Int = if (uri.scheme == "https") 443 else 80

@@ -114,7 +114,7 @@ class MemosClientTest {
         }
         withServer { server ->
             server.currentApi().createContext("/api/memos") { exchange ->
-                exchange.requestBody.use { it.readBytes() }
+                exchange.requestBody.close()
                 exchange.respond(429, JSONObject().put("code", 8).put("message", "quota exceeded").put("details", JSONArray()
                     .put(JSONObject().put("@type", "type.googleapis.com/google.rpc.ErrorInfo").put("reason", "QUOTA_EXCEEDED"))
                     .put(JSONObject().put("@type", "type.googleapis.com/google.rpc.QuotaFailure").put("violations", JSONArray()
@@ -149,7 +149,7 @@ class MemosClientTest {
             val calls = AtomicInteger()
             server.currentApi().createContext("/api/memos") { exchange ->
                 calls.incrementAndGet()
-                exchange.requestBody.use { it.readBytes() }
+                exchange.requestBody.close()
                 exchange.responseHeaders.add("Retry-After", "0")
                 exchange.respond(503, JSONObject())
             }
@@ -226,13 +226,13 @@ class MemosClientTest {
             withServer { server ->
                 server.createContext("/file/attachments/cancel-probe") { exchange ->
                     exchange.sendResponseHeaders(200, 1_000_000)
-                    runCatching {
+                    try {
                         exchange.responseBody.use {
                             it.write(ByteArray(65_536)); it.flush(); started.countDown()
                             release.await(5, TimeUnit.SECONDS)
                         }
-                    }
-                    exchange.close()
+                    } catch (_: IOException) { /* Client closed the cancelled download. */ }
+                    finally { exchange.close() }
                 }
                 server.start()
                 val file = File(directory, "complete")

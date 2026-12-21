@@ -96,7 +96,9 @@ fun SettingsScreen(graph: AppGraph, snackbar: SnackbarHostState, onRestored: (St
     val updateStatus by (graph.updates?.status ?: remember { MutableStateFlow(UpdateStatus.Idle) }).collectAsStateWithLifecycle()
     LaunchedEffect(Unit) {
         if (graph.updates != null && graph.updates?.status?.value is UpdateStatus.Idle) {
-            runCatching { graph.updates?.check(context) }
+            try { graph.updates?.check(context) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { /* The update service publishes the error to updateStatus. */ }
         }
     }
     var showRecovery by rememberSaveable { mutableStateOf(false) }

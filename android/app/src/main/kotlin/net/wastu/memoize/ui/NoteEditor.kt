@@ -5,6 +5,9 @@ import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.core.net.toUri
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import net.wastu.memoize.data.TextMatch
@@ -96,6 +99,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -201,7 +205,8 @@ private class AttachmentActions {
 @Composable
 private fun EditorContent(graph: AppGraph, notes: NoteRepository, note: Note, missing: Boolean, initialQuery: String, focus: Boolean,
     snackbar: SnackbarHostState, attachments: AttachmentActions, memory: NativeEditorMemory, sessionKey: String, onReplace: (String) -> Unit, onClose: () -> Unit) {
-    var query by rememberSaveable(sessionKey, initialQuery) { mutableStateOf(if (focus) "" else initialQuery) }
+    val search = rememberTextFieldState(if (focus) "" else initialQuery)
+    val query = search.text.toString()
     var finding by rememberSaveable(sessionKey) { mutableStateOf(query.isNotEmpty()) }
     val findFocus = remember { FocusRequester() }
     val retained = remember(notes, sessionKey) {
@@ -275,19 +280,19 @@ private fun EditorContent(graph: AppGraph, notes: NoteRepository, note: Note, mi
             }.collect { value = it }
         }
     }
-    var matchIndex by rememberSaveable(query) { mutableStateOf(0) }
+    var matchIndex by rememberSaveable(query) { mutableIntStateOf(0) }
     fun moveMatch(delta: Int) {
         if (matches.isEmpty() || state.composition != null) return
         matchIndex = (matchIndex + delta).mod(matches.size)
         state.selectMatch(matches[matchIndex])
     }
     LaunchedEffect(query, matches, state.commandReady, state.viewport.length > 0) {
-        if (matches.isNotEmpty() && state.commandReady && state.viewport.length > 0 && !retained.initialMatchShown) {
-            retained.initialMatchShown = true
+        if (matches.isNotEmpty() && state.commandReady && state.viewport.length > 0 && retained.revealedQuery != query) {
+            retained.revealedQuery = query
             moveMatch(0)
         }
     }
-    fun endFind() { finding = false; query = ""; state.hideKeyboard() }
+    fun endFind() { finding = false; search.edit { replace(0, length, "") }; retained.revealedQuery = null; state.hideKeyboard() }
     LaunchedEffect(note, state.characterEpoch, state.composition, state.commandReady, saveStatus.receipt) {
         // Only an accepted clean native replacement advances the persistence origin.
         // An open native batch may publish characters for autosave while withholding commands.
@@ -398,13 +403,12 @@ private fun EditorContent(graph: AppGraph, notes: NoteRepository, note: Note, mi
         TopAppBar(
             title = {
                 if (finding) {
-                    androidx.compose.foundation.text.BasicTextField(
-                        value = query,
-                        onValueChange = { query = it; retained.initialMatchShown = false },
-                        singleLine = true,
+                    BasicTextField(
+                        state = search,
+                        lineLimits = TextFieldLineLimits.SingleLine,
                         textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
                         modifier = Modifier.fillMaxWidth().focusRequester(findFocus),
-                        decorationBox = { field ->
+                        decorator = { field ->
                             if (query.isEmpty()) Text("Find in note", color = colors.onSurfaceVariant)
                             field()
                         }
@@ -615,7 +619,10 @@ private fun EditorContent(graph: AppGraph, notes: NoteRepository, note: Note, mi
                         val intent = Intent(Intent.ACTION_VIEW, geoUri)
                         runCatching { context.startActivity(intent) }.onFailure {
                             val webUri = "https://www.google.com/maps/search/?api=1&query=${target.latitude},${target.longitude}".toUri()
-                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, webUri)) }
+                            try { context.startActivity(Intent(Intent.ACTION_VIEW, webUri)) }
+                            catch (_: android.content.ActivityNotFoundException) {
+                                scope.launch { snackbar.showSnackbar("No app available to open this map") }
+                            }
                         }
                     },
                     onRemove = {
@@ -684,7 +691,13 @@ private fun EditorContent(graph: AppGraph, notes: NoteRepository, note: Note, mi
             saveStatus.error?.let { message ->
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).semantics { liveRegion = LiveRegionMode.Polite }, verticalAlignment = Alignment.CenterVertically) {
                     Text(message, Modifier.weight(1f), color = colors.error)
-                    TextButton(onClick = { scope.launch { runCatching { session.flush(snapshot(), state.characterEpoch) } } }) { Text("Retry save") }
+                    TextButton(onClick = {
+                        scope.launch {
+                            try { session.flush(snapshot(), state.characterEpoch) }
+                            catch (cancelled: CancellationException) { throw cancelled }
+                            catch (_: Exception) { /* EditorSession publishes the save error above. */ }
+                        }
+                    }) { Text("Retry save") }
                 }
             }
             note.error?.let { message ->

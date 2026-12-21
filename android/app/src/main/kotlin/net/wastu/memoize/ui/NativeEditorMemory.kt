@@ -25,12 +25,16 @@ internal class NativeEditorMemory : ViewModel() {
 
 internal class RetainedNativeEditor(val account: String, val key: String, val source: NativeSourceState,
     val session: EditorSession, private val scope: CoroutineScope) {
-    var initialMatchShown = false
+    var revealedQuery: String? = null
     private var finishing = false
     fun finish(snapshot: EditSnapshot?) {
         if (finishing) return
         finishing = true
         val epoch = source.characterEpoch
-        scope.launch { runCatching { session.finish(snapshot, epoch) } }
+        scope.launch {
+            try { session.finish(snapshot, epoch) }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (error: Exception) { android.util.Log.e("MemoizeEditor", "Final save failed: ${error.javaClass.simpleName}") }
+        }
     }
 }

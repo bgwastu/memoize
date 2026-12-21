@@ -1,17 +1,22 @@
 package net.wastu.memoize
 
 import android.app.Application
-import coil.ImageLoader
-import coil.ImageLoaderFactory
-import coil.disk.DiskCache
-import coil.memory.MemoryCache
+import coil3.ImageLoader
+import coil3.SingletonImageLoader
+import coil3.PlatformContext
+import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import coil3.request.crossfade
+import okio.Path.Companion.toOkioPath
+import coil3.disk.DiskCache
+import coil3.memory.MemoryCache
 import net.wastu.memoize.sync.MemoizeConnectionService
+import net.wastu.memoize.sync.MemosClient
 import net.wastu.memoize.ui.AppGraph
 import net.wastu.memoize.widget.WidgetRefresh
 import okhttp3.OkHttpClient
 import java.io.File
 
-class MemoizeApplication : Application(), ImageLoaderFactory {
+class MemoizeApplication : Application(), SingletonImageLoader.Factory {
     val graph: AppGraph by lazy {
         AppGraph(this).also { graph ->
             graph.refreshWidgets = { WidgetRefresh.refresh(this) }
@@ -19,32 +24,33 @@ class MemoizeApplication : Application(), ImageLoaderFactory {
         }
     }
 
-    override fun newImageLoader(): ImageLoader {
-        return ImageLoader.Builder(this)
-            .okHttpClient {
-                OkHttpClient.Builder()
-                    .addInterceptor { chain ->
-                        val request = chain.request()
-                        val connection = graph.connection as? MemoizeConnectionService
-                        val token = connection?.authenticatedToken()
-                        val server = connection?.currentServer()
-                        val host = server?.host
-                        val builder = request.newBuilder()
-                        if (!token.isNullOrBlank() && host != null && request.url.host.equals(host, ignoreCase = true)) {
-                            builder.header("Authorization", "Bearer $token")
+    override fun newImageLoader(context: PlatformContext): ImageLoader {
+        return ImageLoader.Builder(context)
+            .components {
+                add(OkHttpNetworkFetcherFactory(callFactory = {
+                    OkHttpClient.Builder()
+                        .addInterceptor { chain ->
+                            val request = chain.request()
+                            val connection = graph.connection as? MemoizeConnectionService
+                            val token = connection?.authenticatedToken()
+                            val server = connection?.currentServer()
+                            val builder = request.newBuilder()
+                            if (!token.isNullOrBlank() && server != null && MemosClient.sameOrigin(request.url.toUri(), server)) {
+                                builder.header("Authorization", "Bearer $token")
+                            }
+                            chain.proceed(builder.build())
                         }
-                        chain.proceed(builder.build())
-                    }
-                    .build()
+                        .build()
+                }))
             }
             .memoryCache {
-                MemoryCache.Builder(this)
-                    .maxSizePercent(0.25)
+                MemoryCache.Builder()
+                    .maxSizePercent(context, 0.25)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
-                    .directory(File(cacheDir, "memoize_image_cache"))
+                    .directory(File(cacheDir, "memoize_image_cache").toOkioPath())
                     .maxSizeBytes(128L * 1024 * 1024)
                     .build()
             }

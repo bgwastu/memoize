@@ -397,10 +397,11 @@ import Sparkle
         current = note; cache[note.id] = note
         let snapshot = note; let generation = editGeneration; let previous = saveQueue
         hasUnsavedText = false; firstUnsaved = nil
+        let parsed = editor.cachedAnalysis(for:snapshot.content)
         saveQueue = Task { [weak self] in
             await previous?.value
             do {
-                let tags = await Task.detached(priority:.userInitiated) { MarkdownAnalysis.parse(snapshot.content).tagValues }.value
+                let tags = await Task.detached(priority:.userInitiated) { (parsed ?? MarkdownAnalysis.parse(snapshot.content)).tagValues }.value
                 let saved = try await store.saveEdit(snapshot,content:snapshot.content,tags:tags,cursor:snapshot.cursor,selectionLength:snapshot.selectionLength,scroll:snapshot.scroll)
                 guard let self else { return }
                 unsavedRecovery.removeValue(forKey:snapshot.id)

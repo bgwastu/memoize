@@ -78,7 +78,9 @@ public struct MarkdownAnalysis: Sendable {
             if let r {
                 var style: Highlight.Style?
                 switch node {
-                case is Heading: style = .heading
+                case is Heading:
+                    // A bare list marker can temporarily parse as a Setext underline.
+                    if ns.character(at:r.location) == 35 { style = .heading }
                 case is Strong: style = .strong
                 case is Emphasis: style = .emphasis
                 case is BlockQuote: style = .quote

@@ -94,6 +94,8 @@ import MemoizeCore
         textView.delegate = self; textView.textStorage?.delegate = self; textView.registerForDraggedTypes([.fileURL,.png,.tiff])
         NotificationCenter.default.addObserver(self,selector:#selector(undoChanged(_:)),name:.NSUndoManagerDidUndoChange,object:nil)
         NotificationCenter.default.addObserver(self,selector:#selector(undoChanged(_:)),name:.NSUndoManagerDidRedoChange,object:nil)
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self,selector:#selector(paintVisible),name:NSView.boundsDidChangeNotification,object:scrollView.contentView)
         layout.addArrangedSubview(scrollView); scrollView.widthAnchor.constraint(equalTo:layout.widthAnchor).isActive = true
 
         layout.addArrangedSubview(attachmentStrip); attachmentStrip.translatesAutoresizingMaskIntoConstraints = false
@@ -153,6 +155,7 @@ import MemoizeCore
             scrollView.layer?.add(transition,forKey:kCATransition)
         }
         generation += 1; parsing?.cancel(); installing = true
+        analysis = nil
         attachmentStrip.update([])
         textView.noteFinder.finder.noteClientStringWillChange()
         if let displayedID { undoContents[displayedID] = textView.string }
@@ -257,7 +260,11 @@ import MemoizeCore
     func textDidChange(_ notification: Notification) {
         guard !installing else { return }
         let source = textView.source
-        guard !sameSource(source,publishedSource) else { return }; generation += 1
+        guard !sameSource(source,publishedSource) else {
+            if highlightedGeneration != generation && !textView.hasMarkedText() { highlight() }
+            return
+        }
+        generation += 1
         publishedSource = source
         onEdit?(source); highlight(source)
     }
@@ -301,8 +308,16 @@ import MemoizeCore
         parsing?.cancel()
         guard !textView.hasMarkedText() else { return }
         let source = text ?? textView.source; let revision = generation
-        // Typical notes parse in a few milliseconds; color them in the same frame as the keystroke.
-        if (source as NSString).length <= 32_768 { finish(MarkdownAnalysis.parse(source),revision:revision); return }
+        let ns = source as NSString
+        if ns.length <= 2048 { finish(MarkdownAnalysis.parse(source),revision:revision); return }
+        // Give the caret paragraph immediate feedback while the worker resolves
+        // cross-paragraph constructs. Never parse an unbounded line on the UI thread.
+        if text != nil, let layout = textView.layoutManager {
+            let line = ns.paragraphRange(for:NSRange(location:min(ns.length,textView.selectedRange().location),length:0))
+            if line.length <= 1024 {
+                MarkdownStyler.paint(MarkdownAnalysis.parse(ns.substring(with:line)),in:line,layout:layout,offset:line.location)
+            }
+        }
         parsing = Task { [weak self] in
             // Coalesce edits arriving in this run-loop turn without waiting for a
             // typing pause. The serial worker skips cancelled queued requests.
@@ -314,8 +329,32 @@ import MemoizeCore
         }
     }
     private func finish(_ result: MarkdownAnalysis, revision: Int) {
-        apply(result); analysis = result; highlightedGeneration = revision
-        onReferences?(result)
+        let changed = analysis?.images.map(\.destination) != result.images.map(\.destination)
+            || analysis?.links.map(\.destination) != result.links.map(\.destination)
+        analysis = result; highlightedGeneration = revision
+        apply(result)
+        painted = NSRange()
+        paintVisible()
+        if changed { onReferences?(result) }
+    }
+
+    func cachedAnalysis(for source: String) -> MarkdownAnalysis? {
+        highlightedGeneration == generation && sameSource(source,publishedSource) ? analysis : nil
+    }
+
+    private var painted = NSRange()
+    @objc private func paintVisible() {
+        guard generation == highlightedGeneration, let analysis, !textView.hasMarkedText(),
+              let layout = textView.layoutManager, let container = textView.textContainer else { return }
+        let origin = textView.textContainerOrigin
+        let rect = textView.visibleRect.offsetBy(dx:-origin.x,dy:-origin.y)
+        let glyphs = layout.glyphRange(forBoundingRect:rect,in:container)
+        let visible = layout.characterRange(forGlyphRange:glyphs,actualGlyphRange:nil)
+        guard !NSLocationInRange(visible.location,painted) || NSMaxRange(visible) > NSMaxRange(painted) else { return }
+        let start = max(0,visible.location - 2048)
+        let end = min(textView.textStorage?.length ?? 0,NSMaxRange(visible) + 2048)
+        painted = NSRange(location:start,length:max(0,end - start))
+        MarkdownStyler.paint(analysis,in:painted,layout:layout)
     }
     private func apply(_ result: MarkdownAnalysis) {
         // Indents can reflow wrapped list lines above the viewport; keep the reading position.

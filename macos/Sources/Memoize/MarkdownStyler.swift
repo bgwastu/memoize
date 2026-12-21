@@ -10,9 +10,9 @@ import MemoizeCore
     /// Returns true when storage attributes that can change line geometry were edited.
     @discardableResult
     static func apply(_ result: MarkdownAnalysis, to view: NSTextView, paragraph: NSParagraphStyle) -> Bool {
-        guard let storage = view.textStorage, let layout = view.layoutManager else { return false }
+        guard let storage = view.textStorage else { return false }
         let length = storage.length
-        let full = NSRange(location:0,length:length)
+
         func clamp(_ range: NSRange) -> NSRange? {
             guard range.location != NSNotFound, range.location < length, range.length > 0 else { return nil }
             return NSRange(location:range.location,length:min(range.length,length - range.location))
@@ -55,23 +55,30 @@ import MemoizeCore
             storage.endEditing()
         }
 
-        // Rendering only: never edits storage. Spelling marks use their own key.
-        layout.removeTemporaryAttribute(.foregroundColor,forCharacterRange:full)
-        layout.removeTemporaryAttribute(.underlineStyle,forCharacterRange:full)
+        return !indentFixes.isEmpty
+    }
+
+    static func paint(_ result: MarkdownAnalysis, in range: NSRange, layout: NSLayoutManager, offset: Int = 0) {
+        guard range.length > 0 else { return }
+        layout.removeTemporaryAttribute(.foregroundColor,forCharacterRange:range)
+        layout.removeTemporaryAttribute(.underlineStyle,forCharacterRange:range)
+        func clipped(_ span: NSRange) -> NSRange {
+            NSIntersectionRange(range, NSRange(location:span.location + offset,length:span.length))
+        }
         for span in result.highlights {
-            guard let range = clamp(span.range) else { continue }
-            layout.addTemporaryAttribute(.foregroundColor,value:color(span.style),forCharacterRange:range)
+            let part = clipped(span.range)
+            if part.length > 0 { layout.addTemporaryAttribute(.foregroundColor,value:color(span.style),forCharacterRange:part) }
         }
         for link in result.links {
-            guard let range = clamp(link.range) else { continue }
-            layout.addTemporaryAttribute(.underlineStyle,value:NSUnderlineStyle.single.rawValue,forCharacterRange:range)
+            let part = clipped(link.range)
+            if part.length > 0 { layout.addTemporaryAttribute(.underlineStyle,value:NSUnderlineStyle.single.rawValue,forCharacterRange:part) }
         }
-        return !indentFixes.isEmpty
     }
 
     static func color(_ style: Highlight.Style) -> NSColor {
         switch style {
-        case .heading, .link, .tag: .controlAccentColor
+        case .heading: .labelColor
+        case .link, .tag: .controlAccentColor
         case .strong, .emphasis, .keyword: .systemPurple
         case .code, .quote, .comment: .secondaryLabelColor
         case .string: .systemBrown

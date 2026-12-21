@@ -699,7 +699,7 @@ private fun NotesList(
                 if (filtered) item(key = "active-filters", span = StaggeredGridItemSpan.FullLine) { chips() }
                 if (query.isNotEmpty() || filtered) item(key = "notes-context", span = StaggeredGridItemSpan.FullLine) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(when { query.isNotEmpty() -> "Search results"; filter.state == NoteState.ARCHIVED -> "Archived notes"; else -> "Filtered notes" },
+                        Text(when { query.isNotEmpty() -> "${results.size} ${if (results.size == 1) "result" else "results"}"; filter.state == NoteState.ARCHIVED -> "Archived notes"; else -> "Filtered notes" },
                             Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(results.size.toString(), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)

@@ -5,6 +5,10 @@ import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.core.net.toUri
 import androidx.activity.compose.BackHandler
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import net.wastu.memoize.data.TextMatch
+import kotlinx.coroutines.ensureActive
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -195,13 +199,15 @@ private class AttachmentActions {
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class, ExperimentalCoroutinesApi::class)
 @Composable
-private fun EditorContent(graph: AppGraph, notes: NoteRepository, note: Note, missing: Boolean, query: String, focus: Boolean,
+private fun EditorContent(graph: AppGraph, notes: NoteRepository, note: Note, missing: Boolean, initialQuery: String, focus: Boolean,
     snackbar: SnackbarHostState, attachments: AttachmentActions, memory: NativeEditorMemory, sessionKey: String, onReplace: (String) -> Unit, onClose: () -> Unit) {
-    val firstHit = remember(note.id, query, focus) { if (focus) null else LiteralSearch.ranges(note.content, query).firstOrNull() }
+    var query by rememberSaveable(sessionKey, initialQuery) { mutableStateOf(if (focus) "" else initialQuery) }
+    var finding by rememberSaveable(sessionKey) { mutableStateOf(query.isNotEmpty()) }
+    val findFocus = remember { FocusRequester() }
     val retained = remember(notes, sessionKey) {
         memory.acquire(notes.account, sessionKey) {
             RetainedNativeEditor(notes.account, sessionKey,
-                NativeSourceState(note, TextRange(firstHit?.start ?: note.selectionStart, firstHit?.end ?: note.selectionEnd)),
+                NativeSourceState(note, TextRange(note.selectionStart, note.selectionEnd)),
                 EditorSession(notes, note, graph.scope), graph.scope)
         }
     }
@@ -230,7 +236,7 @@ private fun EditorContent(graph: AppGraph, notes: NoteRepository, note: Note, mi
         state.firstLayout = { visible ->
             val palette = currentPalette.value
             // Bounded: list context is parsed from the top of the note on the main thread.
-            if (palette != null && visible.max <= 100_000) {
+            if (palette != null && visible.max <= 8_192) {
                 val styles = windowStyles(state.text, query, visible.min / 512 * 512, (visible.max + 511) / 512 * 512)
                 display[0] = styles
                 state.style(styles, palette)
@@ -238,6 +244,7 @@ private fun EditorContent(graph: AppGraph, notes: NoteRepository, note: Note, mi
         }
     }
     LaunchedEffect(state, query) {
+        val cache = ListWindowCache()
         var styledInput: CharSequence? = null
         var styledWindow = IntRange.EMPTY
         snapshotFlow {
@@ -250,7 +257,9 @@ private fun EditorContent(graph: AppGraph, notes: NoteRepository, note: Note, mi
             if (scrolled && start >= styledWindow.first && end <= styledWindow.last) delay(120)
             val margin = if (scrolled) 2_048 else 0
             styledInput = input
-            withContext(Dispatchers.Default) { sourceStyles(input, query, start - margin, end + margin) }.also {
+            withContext(Dispatchers.Default) {
+                windowStyles(input, query, start - margin, end + margin, cache) { ensureActive() }
+            }.also {
                 styledWindow = (start - margin - 512).coerceAtLeast(0)..(end + margin + 512)
             }
         }.collect { styles ->
@@ -258,15 +267,27 @@ private fun EditorContent(graph: AppGraph, notes: NoteRepository, note: Note, mi
             if (styles.input === state.text && styles.query == query) currentPalette.value?.let { state.style(styles, it) }
         }
     }
-    LaunchedEffect(state, firstHit) {
-        if (firstHit == null) return@LaunchedEffect
-        snapshotFlow { state.viewport.length > 0 }.collect { shown ->
-            if (shown && !retained.initialMatchShown) {
-                retained.initialMatchShown = true
-                state.reveal(firstHit.start)
-            }
+    val matches by key(query) {
+        produceState<List<TextMatch>>(emptyList(), state) {
+            if (query.isNotEmpty()) snapshotFlow { state.text }.mapLatest { text ->
+                value = emptyList()
+                withContext(Dispatchers.Default) { LiteralSearch.ranges(text, query) }
+            }.collect { value = it }
         }
     }
+    var matchIndex by rememberSaveable(query) { mutableStateOf(0) }
+    fun moveMatch(delta: Int) {
+        if (matches.isEmpty() || state.composition != null) return
+        matchIndex = (matchIndex + delta).mod(matches.size)
+        state.selectMatch(matches[matchIndex])
+    }
+    LaunchedEffect(query, matches, state.commandReady, state.viewport.length > 0) {
+        if (matches.isNotEmpty() && state.commandReady && state.viewport.length > 0 && !retained.initialMatchShown) {
+            retained.initialMatchShown = true
+            moveMatch(0)
+        }
+    }
+    fun endFind() { finding = false; query = ""; state.hideKeyboard() }
     LaunchedEffect(note, state.characterEpoch, state.composition, state.commandReady, saveStatus.receipt) {
         // Only an accepted clean native replacement advances the persistence origin.
         // An open native batch may publish characters for autosave while withholding commands.
@@ -314,6 +335,7 @@ private fun EditorContent(graph: AppGraph, notes: NoteRepository, note: Note, mi
         }
     }
     BackHandler(onBack = close)
+    BackHandler(enabled = finding) { endFind() }
 
     val import: (android.net.Uri?) -> Unit = { uri ->
         if (uri != null) {
@@ -375,7 +397,20 @@ private fun EditorContent(graph: AppGraph, notes: NoteRepository, note: Note, mi
     Scaffold(modifier = Modifier.fillMaxSize().imePadding(), topBar = {
         TopAppBar(
             title = {
-                Row(
+                if (finding) {
+                    androidx.compose.foundation.text.BasicTextField(
+                        value = query,
+                        onValueChange = { query = it; retained.initialMatchShown = false },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
+                        modifier = Modifier.fillMaxWidth().focusRequester(findFocus),
+                        decorationBox = { field ->
+                            if (query.isEmpty()) Text("Find in note", color = colors.onSurfaceVariant)
+                            field()
+                        }
+                    )
+                    LaunchedEffect(Unit) { if (query.isEmpty()) findFocus.requestFocus() }
+                } else Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -447,7 +482,16 @@ private fun EditorContent(graph: AppGraph, notes: NoteRepository, note: Note, mi
             ),
             navigationIcon = { IconAction(R.drawable.ic_back, "Back to notes", !leaving, close) },
             actions = {
-                IconAction(R.drawable.ic_more, "Note options") { menu = true }
+                if (finding) {
+                    Text(if (matches.isEmpty()) "0" else "${matchIndex.coerceAtMost(matches.lastIndex) + 1}/${matches.size}",
+                        style = MaterialTheme.typography.labelMedium)
+                    IconAction(R.drawable.ic_back, "Previous match", matches.isNotEmpty()) { moveMatch(-1) }
+                    IconAction(R.drawable.ic_chevron_right, "Next match", matches.isNotEmpty()) { moveMatch(1) }
+                    IconAction(R.drawable.ic_close, "Close find") { endFind() }
+                } else {
+                    IconAction(R.drawable.ic_search, "Find in note") { finding = true }
+                    IconAction(R.drawable.ic_more, "Note options") { menu = true }
+                }
                 DropdownMenu(
                     expanded = menu,
                     onDismissRequest = { menu = false },
@@ -665,7 +709,7 @@ private fun EditorContent(graph: AppGraph, notes: NoteRepository, note: Note, mi
             // content viewport and does not apply a second IME or navigation-bar inset.
             // A visible floating IME can report zero bottom inset. Visibility selects
             // the controls; Scaffold still owns any space needed by a docked IME.
-            if (WindowInsets.isImeVisible) {
+            if (WindowInsets.isImeVisible && !finding) {
                 EditorFormattingBar(state, enabled = !leaving,
                     canAttach = graph.attachments != null && !attachments.busy,
                     onAttach = { state.hideKeyboard(); attachmentChoice = true })
@@ -734,8 +778,13 @@ private fun EditorContent(graph: AppGraph, notes: NoteRepository, note: Note, mi
                     try {
                         val saved = session.flush(snapshot(), state.characterEpoch)
                         notes.setVisibility(saved.id, next)
-                        graph.connection?.sync(force = true)
-                        snackbar.showSnackbar(if (next == NoteVisibility.PUBLIC) "Shared to public" else "Set to private")
+                        val synced = graph.connection?.sync(force = true) == true
+                        val confirmed = notes.get(saved.id)?.let { !it.isDirty && it.visibility == next } == true
+                        snackbar.showSnackbar(when {
+                            !synced || !confirmed -> "Saved locally. Server visibility change is pending."
+                            next == NoteVisibility.PUBLIC -> "Shared to public"
+                            else -> "Set to private"
+                        })
                     } catch (e: Exception) {
                         if (e is CancellationException) throw e
                         snackbar.showSnackbar(e.message ?: "Unable to update visibility")

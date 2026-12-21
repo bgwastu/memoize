@@ -58,6 +58,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import net.wastu.memoize.R
 import net.wastu.memoize.data.EditSnapshot
 import net.wastu.memoize.data.Note
+import net.wastu.memoize.data.TextMatch
 import kotlin.math.abs
 import kotlin.math.ceil
 
@@ -137,6 +138,12 @@ internal class NativeSourceState(note: Note, selection: TextRange) {
     }
     fun focus() { view?.focusForInput() }
     fun hideKeyboard() { view?.windowInsetsController?.hide(WindowInsets.Type.ime()) }
+    fun selectMatch(match: TextMatch) {
+        val editor = view ?: return
+        if (composition != null || !commandReady || editor.text.toString() != text || match.end > text.length) return
+        editor.setSelection(match.start, match.end)
+        reveal(match.start)
+    }
     fun reveal(offset: Int) { view?.post { view?.bringPointIntoView(offset) } }
     fun style(display: DisplayStyles, palette: SourcePalette) { view?.style(display, palette) }
 }

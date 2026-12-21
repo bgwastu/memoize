@@ -98,7 +98,8 @@ suspend fun sourceStyles(input: CharSequence, query: String, anchor: Int = 0, vi
 }
 
 /** Synchronous [sourceStyles] for a first frame that must not draw unstyled text. */
-internal fun windowStyles(input: CharSequence, query: String, anchor: Int, visibleEnd: Int, checkActive: () -> Unit = {}): DisplayStyles {
+internal fun windowStyles(input: CharSequence, query: String, anchor: Int, visibleEnd: Int,
+                          cache: ListWindowCache? = null, includeLists: Boolean = true, checkActive: () -> Unit = {}): DisplayStyles {
     val body = input.toString()
     // AnnotatedString queries intersecting styles for every paragraph. Styling all of a megabyte
     // document can turn native paragraph layout quadratic even when parsing is off the UI thread.
@@ -180,13 +181,16 @@ internal fun windowStyles(input: CharSequence, query: String, anchor: Int, visib
     net.wastu.memoize.data.LiteralSearch.ranges(source, query).forEach {
         ranges += StyledRange(TextMatch(start + it.start, start + it.end), SourceStyle.SEARCH)
     }
+    if (!includeLists) return DisplayStyles(input, query, ranges)
     val lists = ArrayList<ListParagraph>()
-    val context = ListContext(retainHistory = false)
-    var lineStart = 0
+    val checkpoint = cache?.resume(body, start)
+    val context = checkpoint?.second ?: ListContext(retainHistory = false)
+    var lineStart = checkpoint?.first ?: 0
     while (lineStart < end) {
         checkActive()
         val lineEnd = body.indexOf('\n', lineStart).let { if (it < 0) body.length else it }
         val paragraphEnd = if (lineEnd < body.length) lineEnd + 1 else lineEnd
+        if (lineStart <= start) cache?.save(body, lineStart, context)
         val prefix = context.append(body.substring(lineStart, lineEnd))
         if (prefix != null && paragraphEnd > start) {
             lists += ListParagraph(TextMatch(lineStart, paragraphEnd), lineStart + prefix.length)
@@ -196,7 +200,7 @@ internal fun windowStyles(input: CharSequence, query: String, anchor: Int, visib
     return DisplayStyles(input, query, ranges, lists)
 }
 
-private data class ListItemPrefix(val indent: String, val marker: String, val gap: String, val task: Boolean, val length: Int) {
+internal data class ListItemPrefix(val indent: String, val marker: String, val gap: String, val task: Boolean, val length: Int) {
     val column: Int get() = indent.fold(0) { column, character -> if (character == '\t') (column / 4 + 1) * 4 else column + 1 }
     val contentColumn: Int get() = (indent + marker + gap).fold(0) { column, character ->
         if (character == '\t') (column / 4 + 1) * 4 else column + 1
@@ -213,7 +217,32 @@ private fun listItem(line: String): ListItemPrefix? {
     return ListItemPrefix(prefix.groupValues[1], prefix.groupValues[2], prefix.groupValues[3], prefix.groups[4] != null, prefix.value.length)
 }
 
-private class ListContext(private val retainHistory: Boolean = true) {
+// Owned by one mapLatest collector. Resume only from an identical prefix at a
+// line boundary so edits to earlier fences and parent lists invalidate the cache.
+internal class ListWindowCache {
+    private var input = ""
+    private var offset = 0
+    private var context: ListContext? = null
+    fun resume(body: String, start: Int): Pair<Int, ListContext>? {
+        if (offset > start || !body.regionMatches(0, input, 0, offset)) {
+            offset = 0
+            context = null
+        }
+        return context?.let { offset to it.copyForDisplay() }
+    }
+    fun save(body: String, start: Int, current: ListContext) {
+        if (start - offset < 2048) return
+        input = body
+        offset = start
+        context = current.copyForDisplay()
+    }
+}
+
+internal class ListContext(private val retainHistory: Boolean = true) {
+    fun copyForDisplay() = ListContext(false).also {
+        it.fence = fence
+        it.parents.addAll(parents)
+    }
     private var fence: Pair<Char, Int>? = null
     val inFence: Boolean get() = fence != null
     val items = ArrayList<ListItemPrefix>()

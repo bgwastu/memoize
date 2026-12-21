@@ -39,7 +39,7 @@ internal fun EditorFormattingBar(state: NativeSourceState, enabled: Boolean, can
     val selection = state.selection
     val parsed by produceState<DisplayStyles?>(null, source, selection) {
         value = withContext(Dispatchers.Default) {
-            sourceStyles(source, "", selection.min, minOf(selection.max, selection.min + 1_024))
+            windowStyles(source, "", selection.min, minOf(selection.max, selection.min + 1_024), includeLists = false)
         }
     }
     val activeStyles = parsed?.takeIf { it.input === source }?.ranges.orEmpty()

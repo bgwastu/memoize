@@ -108,6 +108,8 @@ internal interface NoteDao {
     suspend fun all(account: String): List<NoteEntity>
     @Query("SELECT account, id, content, searchContent, createdAt, updatedAt, state, visibility, remoteName, error, attachmentsJson, tagsJson, problemCode, pinned, locationJson FROM notes WHERE account = :account AND deleteAfter IS NULL AND state = :state ORDER BY pinned DESC, createdAt DESC, id ASC")
     suspend fun previews(account: String, state: String): List<NotePreviewRow>
+    @Query("SELECT account, id, content, searchContent, createdAt, updatedAt, state, visibility, remoteName, error, attachmentsJson, tagsJson, problemCode, pinned, locationJson FROM notes WHERE account = :account AND deleteAfter IS NULL AND state = :state AND instr(searchContent, :needle) > 0 ORDER BY pinned DESC, createdAt DESC, id ASC")
+    suspend fun shortMatches(account: String, state: String, needle: String): List<NotePreviewRow>
     @Query("SELECT tagsJson FROM notes WHERE account = :account AND deleteAfter IS NULL")
     suspend fun tagRows(account: String): List<String>
     @Query("SELECT COALESCE(SUM(revision), 0) + COALESCE(SUM(updatedAt), 0) + COUNT(*) FROM notes WHERE account = :account")

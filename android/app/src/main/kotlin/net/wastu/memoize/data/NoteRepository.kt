@@ -9,6 +9,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.withContext
 import java.io.Closeable
 import java.io.File
@@ -61,14 +62,17 @@ class NoteRepository private constructor(
     suspend fun get(id: String): Note? = dao.get(account, id)?.note()
     fun observeNote(id: String): Flow<Note?> = dao.observeNote(account, id).map { it?.note() }
     suspend fun all(): List<Note> = dao.all(account).map { it.note() }
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun observe(filter: NoteFilter = NoteFilter()): Flow<List<NoteResult>> =
-        dao.observeChanges(account).map { search(filter) }
+        dao.observeChanges(account).mapLatest { search(filter) }
 
     suspend fun search(filter: NoteFilter = NoteFilter()): List<NoteResult> = withContext(Dispatchers.Default) {
         val queryContext = currentCoroutineContext()
         val query = LiteralSearch.prepare(filter.query)
         val indexQuery = query.indexExpression
-        val rows = if (indexQuery == null) dao.previews(account, filter.state.name) else dao.queryPreviews(RoomRawQuery(
+        val rows = if (query.text.isEmpty()) dao.previews(account, filter.state.name)
+        else if (indexQuery == null) dao.shortMatches(account, filter.state.name, query.folded)
+        else dao.queryPreviews(RoomRawQuery(
             "SELECT notes.account, notes.id, notes.content, notes.searchContent, notes.createdAt, notes.updatedAt, notes.state, notes.visibility, notes.remoteName, notes.error, notes.attachmentsJson, notes.tagsJson, notes.problemCode, notes.pinned, notes.locationJson FROM notes JOIN note_search ON notes.rowid = note_search.rowid WHERE notes.account = ? AND notes.deleteAfter IS NULL AND notes.state = ? AND note_search MATCH ? ORDER BY notes.pinned DESC, notes.createdAt DESC, notes.id ASC",
         ) { statement -> statement.bindText(1, account); statement.bindText(2, filter.state.name); statement.bindText(3, indexQuery) })
         val results = rows.asSequence().onEach { queryContext.ensureActive() }
@@ -83,7 +87,10 @@ class NoteRepository private constructor(
             .map { (entity, note) -> LiteralSearch.result(note, query, entity.searchContent) }
             .filter { filter.query.isEmpty() || it.matches.isNotEmpty() }
             .toList()
-        val comparator = compareByDescending<NoteResult> { it.note.pinned }
+        val comparator = compareByDescending<NoteResult> { it.note.pinned }.thenByDescending {
+            val start = it.matches.firstOrNull()?.start ?: return@thenByDescending false
+            it.note.content.lastIndexOf('\n', start - 1) < 0
+        }
         when (filter.sort) {
             NoteSort.NEWEST -> results.sortedWith(comparator.thenByDescending { it.note.createdAt }.thenBy { it.note.id })
             NoteSort.OLDEST -> results.sortedWith(comparator.thenBy { it.note.createdAt }.thenBy { it.note.id })

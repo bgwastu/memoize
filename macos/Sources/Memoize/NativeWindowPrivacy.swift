@@ -5,10 +5,9 @@ import AppKit
 /// Keep this opt-in until physical local readability has also been verified.
 @MainActor enum NativeWindowPrivacy {
     static let preferenceKey = "experimentalNativeWindowPrivacy"
-    static var testOverride: Bool?
     /// The menu-bar icon contains no note. Its window is recreated when the icon is shown again, and Control Center will not draw an icon whose window opts out of capture.
     static weak var statusBarWindow: NSWindow?
-    static var isEnabled: Bool { testOverride ?? UserDefaults.standard.bool(forKey:preferenceKey) }
+    static var isEnabled: Bool { UserDefaults.standard.bool(forKey:preferenceKey) }
 
     static func isStatusItemWindow(_ window: NSWindow) -> Bool {
         window === statusBarWindow || window.level == .statusBar

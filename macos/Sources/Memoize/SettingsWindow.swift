@@ -226,7 +226,4 @@ private struct ShortcutSettings: View {
         window.center(); loadedWindow = window; return window
     }()
     func show() { NativeWindowPrivacy.apply(to:window); NSApp.unhide(nil); NSApp.activate(); window.makeKeyAndOrderFront(nil) }
-    func selectPane(_ index: Int) {
-        show(); (window.contentViewController as? NSTabViewController)?.selectedTabViewItemIndex = index
-    }
 }

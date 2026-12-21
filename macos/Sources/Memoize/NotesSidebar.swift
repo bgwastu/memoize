@@ -6,9 +6,8 @@ import MemoizeCore
     let root = WindowBackgroundView()
     var isVisible: Bool { !root.isHidden }
     var focused: Bool { editor.panel.firstResponder === search.currentEditor() && search.currentEditor() != nil || editor.panel.firstResponder === table }
-    private var expansion: CGFloat = 0
-    private var shift: CGFloat = 0
-    var overlay: Bool { isVisible && expansion == 0 }
+    private var layout: SidebarLayout?
+    var overlay: Bool { layout?.expansion == 0 }
     let search = NSSearchField()
     private let tags = NSButton()
     private let tagMenu = NSMenu()
@@ -40,7 +39,7 @@ import MemoizeCore
             root.topAnchor.constraint(equalTo:content.topAnchor,constant:28),
             root.bottomAnchor.constraint(equalTo:content.bottomAnchor),
             root.leadingAnchor.constraint(equalTo:content.leadingAnchor),
-            root.widthAnchor.constraint(equalToConstant:310),
+            root.widthAnchor.constraint(equalToConstant:SidebarLayout.width),
             divider.trailingAnchor.constraint(equalTo:root.trailingAnchor),
             divider.widthAnchor.constraint(equalToConstant:1),
             divider.topAnchor.constraint(equalTo:root.topAnchor),
@@ -110,17 +109,14 @@ import MemoizeCore
         onShow?()
         let panel = editor.panel
         if !isVisible {
-            var frame = panel.frame
-            let bounds = (panel.screen ?? NSScreen.main)?.visibleFrame ?? frame
+            let bounds = (panel.screen ?? NSScreen.main)?.visibleFrame ?? panel.frame
+            let layout = SidebarLayout(frame:panel.frame,screen:bounds,fullscreen:panel.styleMask.contains(.fullScreen))
+            self.layout = layout
             onVisibilityChange?(true)
-            if frame.width + 310 <= bounds.width && !panel.styleMask.contains(.fullScreen) {
-                expansion = 310
-                shift = min(expansion,max(0,frame.minX - bounds.minX))
-                frame.origin.x -= shift
-                frame.size.width += expansion
-                editor.editorLeading.constant = expansion
-                panel.setFrame(frame,display:false)
-                panel.minSize.width = 330 + expansion
+            if layout.expansion > 0 {
+                editor.editorLeading.constant = layout.expansion
+                panel.setFrame(layout.expanded(panel.frame),display:false)
+                panel.minSize.width = 330 + layout.expansion
             }
             root.isHidden = false
             panel.contentView?.layoutSubtreeIfNeeded()
@@ -137,15 +133,12 @@ import MemoizeCore
         let panel = editor.panel
         if focused { panel.makeFirstResponder(editor.textView) }
         root.isHidden = true
-        if expansion > 0 {
-            var frame = panel.frame
+        if let layout, layout.expansion > 0 {
             panel.minSize.width = 330
-            frame.size.width -= expansion
-            frame.origin.x += shift
             editor.editorLeading.constant = 0
-            panel.setFrame(frame,display:true)
-            expansion = 0
+            panel.setFrame(layout.collapsed(panel.frame),display:true)
         }
+        layout = nil
         onVisibilityChange?(false)
     }
 

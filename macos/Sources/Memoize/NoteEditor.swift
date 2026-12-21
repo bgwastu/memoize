@@ -7,9 +7,8 @@ import MemoizeCore
 @MainActor final class NoteEditor: NSObject, NSTextViewDelegate, @MainActor NSTextStorageDelegate, NSWindowDelegate, NSPopoverDelegate {
     let panel: FloatingPanel
     private(set) var editorLeading: NSLayoutConstraint!
-    private let savesFrame = !ProcessInfo.processInfo.arguments.contains("--smoke-test")
     private func saveEditorFrame() {
-        if savesFrame && libraryToggle.state == .off { panel.saveFrame(usingName:"FloatingNote") }
+        if libraryToggle.state == .off { panel.saveFrame(usingName:"FloatingNote") }
     }
     func windowDidMove(_ notification: Notification) { saveEditorFrame() }
     func windowDidEndLiveResize(_ notification: Notification) { saveEditorFrame() }
@@ -31,11 +30,10 @@ import MemoizeCore
     private var parsing: Task<Void,Never>?
     private let markdown = MarkdownWorker()
     private var preview: NSPopover?
-    var isShowingAttachmentPreview: Bool { preview?.isShown == true }
     private var previewView: QLPreviewView?
     private var analysis: MarkdownAnalysis?
     private var generation = 0
-    private(set) var highlightedGeneration = 0
+    private var highlightedGeneration = 0
     private var installing = false
     private var undoManagers: [String:UndoManager] = [:]
     private var undoContents: [String:String] = [:]
@@ -64,7 +62,7 @@ import MemoizeCore
         panel.allowsToolTipsWhenApplicationIsInactive = true
         panel.collectionBehavior = [.canJoinAllSpaces,.fullScreenAuxiliary,.canJoinAllApplications,.participatesInCycle]
         panel.isFloatingPanel = true; panel.delegate = self
-        if savesFrame { panel.setFrameUsingName("FloatingNote") }
+        panel.setFrameUsingName("FloatingNote")
         setPinned(UserDefaults.standard.object(forKey:"pinned") as? Bool ?? true)
         let content = WindowBackgroundView(); panel.contentView = content
         header.translatesAutoresizingMaskIntoConstraints = false; content.addSubview(header)

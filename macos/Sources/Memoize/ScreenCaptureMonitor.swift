@@ -20,12 +20,7 @@ import Darwin
 @MainActor final class ScreenCaptureMonitor {
     private(set) var isCaptured = false
     var onChange: ((Bool) -> Void)?
-    private let probe: @MainActor () -> Bool?
     private var polling: Task<Void,Never>?
-
-    init(probe: @escaping @MainActor () -> Bool? = ScreenCaptureProbe.current) {
-        self.probe = probe
-    }
 
     func start() {
         guard polling == nil else { return }
@@ -38,8 +33,8 @@ import Darwin
         }
     }
 
-    func refresh() {
-        let captured = probe() == true
+    private func refresh() {
+        let captured = ScreenCaptureProbe.current() == true
         guard captured != isCaptured else { return }
         isCaptured = captured
         onChange?(captured)

@@ -44,6 +44,7 @@ import Sparkle
     private var firstUnsaved: Date?
     private var autosave: Task<Void,Never>?
     private var saveQueue: Task<Void,Never>?
+    private var knownTags: [String] = []
     private var searchTask: Task<Void,Never>?
     private var deletionAlert: NSAlert?
     private var deleting = Set<String>()
@@ -199,6 +200,11 @@ import Sparkle
             guard let self else { return }
             if library.overlay { library.hide() }
             openNote(id,find:library.search.stringValue.isEmpty ? nil : library.search.stringValue)
+        }
+        editor.textView.closeSidebar = { [weak self] in
+            guard let self, library.isVisible else { return false }
+            library.hide()
+            return true
         }
         editor.onCollapse = { [weak self] in self?.library.hide() }
         library.onNew = { [weak self] in self?.library.hide(); self?.newNote() }
@@ -556,19 +562,33 @@ import Sparkle
         let query = library.search.stringValue; let tag = library.selectedTag
         async let summaries = store.summaries()
         async let tags = store.tags()
-        async let results = store.summaries(query:query,tag:tag)
         async let pending = store.hasPendingSync()
-        let (allNotes,tagValues,filtered,pendingSync) = try await (summaries,tags,results,pending)
+        let (allNotes,tagValues,pendingSync) = try await (summaries,tags,pending)
         guard generation == refreshGeneration else { return }
         all = allNotes.filter { !discarding.contains($0.id) }
+        knownTags = tagValues
         hasPendingSync = pendingSync; backgroundSyncError = allNotes.first(where:{ $0.error != nil })?.error
-        library.update(filtered.filter { !discarding.contains($0.id) },tagValues:tagValues,selected:current?.id,query:query)
         showStatus()
+        guard sameSource(query,library.search.stringValue), tag == library.selectedTag else { return }
+        try await updateResults(store,query:query,tag:tag)
     }
+
+    private func updateResults(_ source: LocalStore, query: String, tag: String?) async throws {
+        let matches = query.isEmpty && tag == nil ? all : try await source.summaries(query:query,tag:tag)
+        guard !Task.isCancelled, store === source, sameSource(query,library.search.stringValue),
+              tag.map({ Data($0.utf8) }) == library.selectedTag.map({ Data($0.utf8) }) else { return }
+        library.update(matches.filter { !discarding.contains($0.id) },tagValues:knownTags,selected:current?.id,query:query)
+    }
+
     private func scheduleSearch() {
         searchTask?.cancel()
+        guard let store else { return }
+        let query = library.search.stringValue, tag = library.selectedTag
         searchTask = Task {
-            do { try await Task.sleep(for:.milliseconds(80)); try await refresh() } catch is CancellationError { } catch { showError(error) }
+            do {
+                if !query.isEmpty { try await Task.sleep(for:.milliseconds(45)) }
+                try await updateResults(store,query:query,tag:tag)
+            } catch is CancellationError { } catch { if !Task.isCancelled { library.status.stringValue = error.localizedDescription } }
         }
     }
     private func deleteNote() {
@@ -991,7 +1011,11 @@ import Sparkle
     }
     private func showError(_ error: any Error) { statusText = error.localizedDescription; syncState = .failed; showStatus(); library?.status.stringValue = statusText }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { if !editor.panel.isVisible || NSApp.isHidden || editor.panel.isMiniaturized { showNoteAlone() } else { editor.show() }; return true }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !editor.panel.isVisible || NSApp.isHidden || editor.panel.isMiniaturized { showNoteAlone() }
+        else { editor.show() }
+        return true
+    }
     func applicationDidBecomeActive(_ notification: Notification) {
         presence.apply(settings.model)
         Task { if let sync { await sync.schedule(after:0.5) } else { await resumeConnection() } }

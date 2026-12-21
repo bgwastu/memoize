@@ -170,7 +170,10 @@ final class SourceTextView: NSTextView {
         }
         scrollRangeToVisible(edit.selection)
     }
+    var closeSidebar: (() -> Bool)?
     override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53, !hasMarkedText(), enclosingScrollView?.isFindBarVisible != true,
+           closeSidebar?() == true { return }
         if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == [.command,.shift], event.charactersIgnoringModifiers?.lowercased() == "f" { globalSearch?(); return }
         super.keyDown(with:event)
     }

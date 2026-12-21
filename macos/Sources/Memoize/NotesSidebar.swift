@@ -84,11 +84,15 @@ import MemoizeCore
 
     }
     func update(_ notes: [NoteSummary], tagValues: [String], selected: String?, query: String = "") {
-        let changed = self.notes != notes || displayedQuery != query; self.notes = notes; displayedQuery = query
+        let newQuery = !sameSource(displayedQuery,query)
+        let changed = self.notes != notes || newQuery; self.notes = notes; displayedQuery = query
         if changed { table.reloadData() }
         empty.isHidden = !notes.isEmpty
         empty.stringValue = search.stringValue.isEmpty && selectedTag == nil ? "No notes yet\n⌘N" : "No matches"
-        if let selected, let index = notes.firstIndex(where:{ $0.id == selected }) { table.selectRowIndexes(IndexSet(integer:index),byExtendingSelection:false) }
+        if newQuery && !query.isEmpty && !notes.isEmpty {
+            table.selectRowIndexes(IndexSet(integer:0),byExtendingSelection:false)
+            table.scrollRowToVisible(0)
+        } else if !focused, let selected, let index = notes.firstIndex(where:{ $0.id == selected }) { table.selectRowIndexes(IndexSet(integer:index),byExtendingSelection:false) }
         let newTags = uniqueTags(tagValues.flatMap { tag -> [String] in
             var parts: [String] = []; var prefix = ""
             for part in tag.split(separator:"/") { prefix = prefix.isEmpty ? String(part) : prefix + "/" + part; parts.append(prefix) }; return parts
@@ -186,7 +190,7 @@ import MemoizeCore
     }
     @objc private func showTags() { tagMenu.popUp(positioning:nil,at:NSPoint(x:0,y:tags.bounds.maxY + 4),in:tags) }
     @objc private func filterTag(_ item: NSMenuItem) { selectedTag = item.representedObject as? String; updateFilterAppearance(); onSearch?(search.stringValue,selectedTag) }
-    @objc private func openSelection() { if notes.indices.contains(table.selectedRow) { onSelect?(notes[table.selectedRow].id) } }
+    @objc private func openSelection() { if sameSource(displayedQuery,search.stringValue), notes.indices.contains(table.selectedRow) { onSelect?(notes[table.selectedRow].id) } }
     @objc private func newAction() { onNew?() }
     @objc private func settingsAction() { onSettings?() }
 }

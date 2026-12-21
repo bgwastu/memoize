@@ -38,7 +38,10 @@ import AppKit
         guard range.location != NSNotFound, NSMaxRange(range) <= (string as NSString).length else { return }
         // AppKit can reveal a match without assigning selectedRanges to this find-only client.
         // Keep the active selection in step so subsequent Next/Previous actions advance.
-        textView?.setSelectedRange(range)
+        // AppKit also requests scrolling for the old caret when the find bar resizes.
+        if finder.incrementalMatchRanges.contains(NSValue(range:range)) {
+            textView?.setSelectedRange(range)
+        }
         textView?.scrollRangeToVisible(range)
     }
     func contentView(at index: Int, effectiveCharacterRange outRange: NSRangePointer) -> NSView {
@@ -69,10 +72,14 @@ import AppKit
         finder.performAction(.showFindInterface)
         // Showing the native bar can restore its previous selection. A supplied
         // query (for example a library result) must select this match afterward.
-        if let match { scrollRangeToVisible(match) }
+        if let match {
+            textView?.setSelectedRange(match)
+            textView?.scrollRangeToVisible(match)
+        }
     }
     func drawMatches(in dirtyRect: NSRect) {
-        for value in finder.incrementalMatchRanges {
+        guard let visible = visibleCharacterRanges.first?.rangeValue else { return }
+        for value in finder.incrementalMatchRanges where NSIntersectionRange(visible,value.rangeValue).length > 0 {
             for rect in rects(forCharacterRange:value.rangeValue) ?? [] where rect.rectValue.intersects(dirtyRect) {
                 NSTextFinder.drawIncrementalMatchHighlight(in:rect.rectValue)
             }

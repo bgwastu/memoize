@@ -15,6 +15,14 @@ public final class LocalStore: Sendable {
         try FileManager.default.createDirectory(at: attachmentDirectory, withIntermediateDirectories: true)
         var configuration = Configuration()
         configuration.prepareDatabase { db in
+            // Use the same literal comparison as AppKit, including expanding case folds.
+            db.add(function:DatabaseFunction("literalPosition",argumentCount:2,pure:true) { args in
+                guard let source = String.fromDatabaseValue(args[0]), let query = String.fromDatabaseValue(args[1]) else { return nil }
+                let match = (source as NSString).range(of:query,options:[.literal,.caseInsensitive])
+                guard match.location != NSNotFound else { return nil }
+                // SQLite substr counts Unicode scalars, AppKit counts UTF-16 units.
+                return (source as NSString).substring(to:match.location).unicodeScalars.count + 1
+            })
             try db.execute(sql: "PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;")
         }
         let path = directory.appending(path:"memoize.sqlite").path
@@ -50,6 +58,9 @@ public final class LocalStore: Sendable {
         migrator.registerMigration("attachment-deletions") { db in
             try db.execute(sql:"CREATE TABLE attachmentDeletions (id TEXT PRIMARY KEY NOT NULL, noteID TEXT NOT NULL)")
         }
+        migrator.registerMigration("unicode-search-candidates") { db in
+            try db.execute(sql:"CREATE INDEX unicode_candidates ON notes(id) WHERE length(CAST(content AS BLOB)) != length(content)")
+        }
         if existing, try database.read({ try !migrator.hasCompletedMigrations($0) }) {
             let backup = try DatabaseQueue(path:directory.appending(path:"before-migration-\(Int(Date().timeIntervalSince1970)).sqlite").path)
             try database.backup(to:backup)
@@ -74,25 +85,39 @@ public final class LocalStore: Sendable {
             try Note.fetchAll(db, sql: "SELECT * FROM notes \(includeDeleted ? "" : "WHERE deleted = 0 AND deleteAfter IS NULL") ORDER BY created DESC, id DESC")
         }
     }
+    private static func matching(_ query: String, tag: String?) -> (String,StatementArguments) {
+        var sql = " FROM notes n WHERE n.deleted=0 AND n.deleteAfter IS NULL"
+        var args: StatementArguments = []
+        if !query.isEmpty {
+            // SQLite's trigram tokenizer cannot match ß against ss. Include
+            // non-ASCII rows in the candidate set and verify against the source.
+            let folded = query.folding(options:.caseInsensitive,locale:nil)
+            if folded.unicodeScalars.count >= 3 && !folded.contains("\0") {
+                sql += """
+                     AND n.rowid IN (SELECT rowid FROM search WHERE search MATCH ?
+                         UNION SELECT rowid FROM notes WHERE length(CAST(content AS BLOB)) != length(content))
+                    """
+                args += ["\"" + folded.replacingOccurrences(of:"\"",with:"\"\"") + "\""]
+            }
+            sql += " AND literalPosition(n.content,?) IS NOT NULL"
+            args += [query]
+        }
+        if let tag {
+            sql += " AND EXISTS (SELECT 1 FROM tags t WHERE t.noteID=n.id AND (t.tag=? OR substr(t.tag,1,?)=?))"
+            args += [tag,tag.unicodeScalars.count + 1,tag + "/"]
+        }
+        sql += " ORDER BY "
+        if !query.isEmpty {
+            sql += "literalPosition(substr(n.content,1,instr(n.content || char(10),char(10))-1),?) IS NULL,"
+            args += [query]
+        }
+        return (sql + "n.created DESC,n.id DESC",args)
+    }
+
     public func search(_ query: String, tag: String? = nil) async throws -> [Note] {
         try await database.read { db in
-            var sql = "SELECT n.* FROM notes n WHERE n.deleted = 0 AND n.deleteAfter IS NULL"
-            var args: [DatabaseValue] = []
-            if !query.isEmpty {
-                if query.unicodeScalars.count >= 3 {
-                    sql += " AND n.rowid IN (SELECT rowid FROM search WHERE search MATCH ?)"
-                    args.append(("\"" + query.replacingOccurrences(of: "\"", with: "\"\"") + "\"").databaseValue)
-                } else {
-                    sql += " AND instr(lower(n.content),lower(?)) > 0"
-                    args.append(query.databaseValue)
-                }
-            }
-            if let tag {
-                sql += " AND EXISTS (SELECT 1 FROM tags t WHERE t.noteID = n.id AND (t.tag = ? OR substr(t.tag,1,?) = ?))"
-                args += [tag.databaseValue, (tag.unicodeScalars.count + 1).databaseValue, (tag + "/").databaseValue]
-            }
-            sql += " ORDER BY n.created DESC, n.id DESC"
-            return try Note.fetchAll(db, sql: sql, arguments: StatementArguments(args))
+            let (sql,args) = Self.matching(query,tag:tag)
+            return try Note.fetchAll(db,sql:"SELECT n.*" + sql,arguments:args)
         }
     }
     public func tags() async throws -> [String] {
@@ -100,23 +125,11 @@ public final class LocalStore: Sendable {
     }
     public func summaries(query: String = "", tag: String? = nil) async throws -> [NoteSummary] {
         try await database.read { db in
-            let indexed = query.unicodeScalars.count >= 3
-            let excerpt = query.isEmpty ? "NULL" : indexed ? "snippet(search,0,'','','…',64)" : "substr(n.content,max(1,instr(lower(n.content),lower(?))-28),180)"
-            let join = indexed ? " JOIN search ON search.rowid=n.rowid" : ""
-            var sql = "SELECT n.id,substr(n.content,1,200) AS preview,\(excerpt) AS excerpt,n.created,n.state,n.conflict,(n.base IS NULL OR n.revision>n.syncedRevision) AS pending,n.error FROM notes n\(join) WHERE n.deleted=0 AND n.deleteAfter IS NULL"
-            var args: [DatabaseValue] = !query.isEmpty && !indexed ? [query.databaseValue] : []
-            if !query.isEmpty {
-                if indexed {
-                    sql += " AND search MATCH ?"
-                    args.append(("\"" + query.replacingOccurrences(of:"\"",with:"\"\"") + "\"").databaseValue)
-                } else { sql += " AND instr(lower(n.content),lower(?))>0"; args.append(query.databaseValue) }
-            }
-            if let tag {
-                sql += " AND EXISTS (SELECT 1 FROM tags t WHERE t.noteID=n.id AND (t.tag=? OR substr(t.tag,1,?)=?))"
-                args += [tag.databaseValue,(tag.unicodeScalars.count + 1).databaseValue,(tag + "/").databaseValue]
-            }
-            sql += " ORDER BY n.created DESC,n.id DESC"
-            return try NoteSummary.fetchAll(db,sql:sql,arguments:StatementArguments(args))
+            let (sql,args) = Self.matching(query,tag:tag)
+            let excerpt = query.isEmpty ? "NULL" : "substr(n.content,max(1,literalPosition(n.content,?)-24),180)"
+            let prefix: StatementArguments = query.isEmpty ? [] : [query]
+            let fields = "SELECT n.id,substr(n.content,1,200) AS preview,\(excerpt) AS excerpt,n.created,n.state,n.conflict,(n.base IS NULL OR n.revision>n.syncedRevision) AS pending,n.error"
+            return try NoteSummary.fetchAll(db,sql:fields + sql,arguments:prefix + args)
         }
     }
     /// Edits patch current state, so an in-flight sync cannot reset a newer revision.

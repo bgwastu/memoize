@@ -140,7 +140,7 @@ import MemoizeCore
             updatedLabel.trailingAnchor.constraint(lessThanOrEqualTo:toolbar.trailingAnchor,constant:-130)
         ])
         content.addSubview(toast); toast.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([toast.centerXAnchor.constraint(equalTo:content.centerXAnchor),toast.bottomAnchor.constraint(equalTo:scrollView.bottomAnchor,constant:-8),toast.heightAnchor.constraint(equalToConstant:32),toast.leadingAnchor.constraint(greaterThanOrEqualTo:content.leadingAnchor,constant:14),toast.trailingAnchor.constraint(lessThanOrEqualTo:content.trailingAnchor,constant:-14)])
+        NSLayoutConstraint.activate([toast.centerXAnchor.constraint(equalTo:layout.centerXAnchor),toast.bottomAnchor.constraint(equalTo:scrollView.bottomAnchor,constant:-8),toast.heightAnchor.constraint(equalToConstant:32),toast.leadingAnchor.constraint(greaterThanOrEqualTo:content.leadingAnchor,constant:14),toast.trailingAnchor.constraint(lessThanOrEqualTo:content.trailingAnchor,constant:-14)])
         updatePinImage()
         textView.setAccessibilityLabel("Markdown note")
         clampToScreen(panel)
@@ -329,10 +329,12 @@ import MemoizeCore
                 MarkdownStyler.paint(MarkdownAnalysis.parse(ns.substring(with:line)),in:line,layout:layout,offset:line.location)
             }
         }
+        let coalesce = text != nil && ns.length > 32_768
         parsing = Task { [weak self] in
-            // Coalesce edits arriving in this run-loop turn without waiting for a
-            // typing pause. The serial worker skips cancelled queued requests.
-            await Task.yield()
+            // Local paint already ran. Avoid queueing large document parses for
+            // every intermediate keystroke during a burst of typing.
+            if coalesce { try? await Task.sleep(for:.milliseconds(45)) }
+            else { await Task.yield() }
             guard !Task.isCancelled else { return }
             guard let result = await self?.markdown.analyze(source) else { return }
             guard let self, !Task.isCancelled, generation == revision, !textView.hasMarkedText() else { return }
